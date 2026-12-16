@@ -1,0 +1,109 @@
+package com.elfmcys.ysm.client.render.gpu;
+
+import org.lwjgl.opengl.GL;
+import org.lwjgl.system.MemoryStack;
+
+import static org.lwjgl.opengl.ARBDrawBuffersBlend.*;
+import static org.lwjgl.opengl.GL40C.*;
+
+/** Saves the GL slots touched by a synchronous pass. Restores the actual state behind Blaze3D's cached bindings. */
+final class PassState implements AutoCloseable {
+    private final int program = glGetInteger(GL_CURRENT_PROGRAM);
+    private final int vao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
+    private final int active = glGetInteger(GL_ACTIVE_TEXTURE);
+    private final int uniform = glGetInteger(GL_UNIFORM_BUFFER_BINDING);
+    private final int palette = glGetIntegeri(GL_UNIFORM_BUFFER_BINDING, 0);
+    private final long start = glGetInteger64i(GL_UNIFORM_BUFFER_START, 0);
+    private final long size = glGetInteger64i(GL_UNIFORM_BUFFER_SIZE, 0);
+    private final int unpack = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
+    final int target = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
+    private final boolean depth = glIsEnabled(GL_DEPTH_TEST);
+    private final int func = glGetInteger(GL_DEPTH_FUNC);
+    private final boolean write = glGetBoolean(GL_DEPTH_WRITEMASK);
+    private final boolean cull = glIsEnabled(GL_CULL_FACE);
+    private final int[] textures = new int[3];
+    private final int[] samplers = new int[3];
+    private final Blend[] blend = {new Blend(0), new Blend(1)};
+    private final int[] viewport = new int[4];
+
+    PassState() {
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        for (int i = 0; i < textures.length; i++) {
+            glActiveTexture(GL_TEXTURE0 + i);
+            textures[i] = glGetInteger(GL_TEXTURE_BINDING_2D);
+            samplers[i] = glGetInteger(GL_SAMPLER_BINDING);
+        }
+    }
+
+    private static void enable(int capability, boolean value) {
+        if (value) glEnable(capability);
+        else glDisable(capability);
+    }
+
+    @Override
+    public void close() {
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target);
+        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        glBindVertexArray(vao);
+        glUseProgram(program);
+        if (palette != 0 && size > 0)
+            glBindBufferRange(GL_UNIFORM_BUFFER, 0, palette, start, size);
+        else
+            glBindBufferBase(GL_UNIFORM_BUFFER, 0, palette);
+        glBindBuffer(GL_UNIFORM_BUFFER, uniform);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack);
+        for (int i = 0; i < textures.length; i++) {
+            glActiveTexture(GL_TEXTURE0 + i);
+            glBindTexture(GL_TEXTURE_2D, textures[i]);
+            glBindSampler(i, samplers[i]);
+        }
+        glActiveTexture(active);
+        glDepthFunc(func);
+        glDepthMask(write);
+        enable(GL_DEPTH_TEST, depth);
+        enable(GL_CULL_FACE, cull);
+        for (var slot : blend)
+            slot.restore();
+    }
+
+    static void blend(int i, int src, int dst, int srcAlpha, int dstAlpha) {
+        glEnablei(GL_BLEND, i);
+        set(i, GL_FUNC_ADD, GL_FUNC_ADD, src, dst, srcAlpha, dstAlpha);
+    }
+
+    private static void set(int i, int rgb, int alpha, int src, int dst, int srcAlpha, int dstAlpha) {
+        if (GL.getCapabilities().OpenGL40) {
+            glBlendEquationSeparatei(i, rgb, alpha);
+            glBlendFuncSeparatei(i, src, dst, srcAlpha, dstAlpha);
+        } else {
+            glBlendEquationSeparateiARB(i, rgb, alpha);
+            glBlendFuncSeparateiARB(i, src, dst, srcAlpha, dstAlpha);
+        }
+    }
+
+    private record Blend(int slot, boolean enabled, int rgb, int alpha, int src, int dst, int srcAlpha, int dstAlpha,
+        int mask) {
+        Blend(int i) {
+            this(i, glIsEnabledi(GL_BLEND, i), glGetIntegeri(GL_BLEND_EQUATION_RGB, i),
+                glGetIntegeri(GL_BLEND_EQUATION_ALPHA, i), glGetIntegeri(GL_BLEND_SRC_RGB, i),
+                glGetIntegeri(GL_BLEND_DST_RGB, i), glGetIntegeri(GL_BLEND_SRC_ALPHA, i),
+                glGetIntegeri(GL_BLEND_DST_ALPHA, i), mask(i));
+        }
+
+        private static int mask(int i) {
+            try (var stack = MemoryStack.stackPush()) {
+                var b = stack.malloc(4);
+                glGetBooleani_v(GL_COLOR_WRITEMASK, i, b);
+                return b.get(0) | b.get(1) << 1 | b.get(2) << 2 | b.get(3) << 3;
+            }
+        }
+
+        void restore() {
+            set(slot, rgb, alpha, src, dst, srcAlpha, dstAlpha);
+            if (enabled) glEnablei(GL_BLEND, slot);
+            else glDisablei(GL_BLEND, slot);
+            glColorMaski(slot, (mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+        }
+    }
+}

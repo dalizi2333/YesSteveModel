@@ -1,0 +1,115 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.141'
+}
+
+group = 'com.elfmcys.ysm'
+version = mod_version
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+def flywheel = file(providers.gradleProperty('flywheelJar').getOrElse(
+        '../../Flywheel-gpu-item-vertices/neoforge/build/libs/flywheel-neoforge-1.0.7-mc26.1.jar'))
+
+dependencies {
+    implementation files(flywheel)
+    testImplementation 'org.joml:joml:1.10.8'
+    testImplementation 'com.google.code.gson:gson:2.13.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.1'
+}
+
+tasks.named('compileJava') {
+    options.encoding = 'UTF-8'
+    doFirst {
+        if (!flywheel.isFile()) {
+            throw new GradleException("Missing Flywheel 1.0.7 at ${flywheel}. Build :flywheel-neoforge:jar or set -PflywheelJar=<path>.")
+        }
+    }
+}
+
+// Compile the dev client alongside the mod for runProbe, but never distribute the world creation harness.
+sourceSets.main.java.srcDir 'src/probe/java'
+tasks.named('jar') {
+    exclude 'com/elfmcys/ysm/client/render/gpu/ClientProbe*.class'
+    from(['../LICENSE', '../NOTICE.md']) { into 'META-INF' }
+}
+
+neoForge {
+    version = neoforge_version
+    mods {
+        ysm {
+            sourceSet sourceSets.main
+        }
+    }
+    runs {
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+        probe {
+            client()
+            gameDirectory = file('run/probe')
+            systemProperty 'ysm.gpu.probe', 'true'
+        }
+    }
+}
+
+// Keep both clients isolated. Only seed missing files so local options survive reruns.
+['client', 'probe'].each { profile ->
+    def directory = file("run/${profile}")
+    tasks.matching { it.name == "run${profile.capitalize()}" }.configureEach {
+        doFirst {
+            def loader = new File(directory, 'config/fml.toml')
+            if (!loader.exists()) {
+                loader.parentFile.mkdirs()
+                loader.setText('earlyWindowControl = false\n', 'UTF-8')
+            }
+            if (profile == 'probe') {
+                def selection = new File(directory, 'config/yes_steve_model/active.txt')
+                if (!selection.exists()) {
+                    selection.parentFile.mkdirs()
+                    selection.setText('@example\n', 'UTF-8')
+                }
+            }
+            def options = new File(directory, 'options.txt')
+            if (!options.exists()) {
+                options.setText('''onboardAccessibility:false
+pauseOnLostFocus:false
+renderDistance:5
+simulationDistance:5
+enableVsync:false
+maxFps:260
+guiScale:2
+tutorialStep:none
+showAutosaveIndicator:false
+soundCategory_master:0.0
+bobView:false
+inactivityFpsLimit:"minimized"
+''', 'UTF-8')
+            }
+        }
+    }
+}
+
+tasks.named('processResources') {
+    def metadata = [mod_version: project.version, neoforge_version: neoforge_version]
+    inputs.properties(metadata)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(metadata)
+    }
+}
+
+// Carry the upstream CC0 example and its attribution; do not copy the rest of the model catalog.
+def builtin = file('../src/main/resources/assets/ysm/builtin')
+tasks.named('processResources') {
+    from(new File(builtin, 'misc/2_steve')) {
+        include 'ysm.json', 'models/main.json', 'models/arm.json', 'textures/tartaric_acid.png'
+        into 'assets/ysm/example'
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+    inputs.dir builtin
+    systemProperty 'ysm.builtin', builtin.absolutePath
+}

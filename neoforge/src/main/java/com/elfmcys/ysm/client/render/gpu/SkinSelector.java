@@ -139,6 +139,7 @@ final class SkinSelector extends Screen {
             float bob = 0.014f * (float)Math.sin(phase * 3) - 0.11f * ease;
             float look = 0.11f * (float)Math.sin(phase * 2.5) - s.hover() * 0.18f;
             pack.model.locals(driver.host, look, -s.focus() * 0.13f, phase * 3, 0.06f + 0.3f * ease, false, null, null);
+            pack.model.applyMotions(driver.host, phase * 20, 0, false, true);
             driver.solve(s.step(), phase * 20, 0, 0, 0, yaw, pack.width, pack.height, null, false, palette, null);
             var target = surface.begin(session ? 0xff253247 : 0xff362d35);
             var projection = new Matrix4f().setOrtho(-1.1f, 1.1f, -1.375f, 1.375f, -8, 8);
@@ -149,7 +150,8 @@ final class SkinSelector extends Screen {
                     LIGHT_A, LIGHT_B, -1, 0xf000f0, OverlayTexture.NO_OVERLAY, new Vector4f(), 100, 101, 0, texture,
                     ((GlTexture)renderer.overlayTexture().getTextureView().texture()).glId(),
                     ((GlTexture)renderer.levelLightmap().texture()).glId(),
-                    ((GlTexture)target.getDepthTexture()).glId(), target.width, target.height);
+                    ((GlTexture)target.getDepthTexture()).glId(), target.width, target.height,
+                    pack.normalTexture, pack.specularTexture);
             int draw = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
             int read = glGetInteger(GL_READ_FRAMEBUFFER_BINDING);
             try {

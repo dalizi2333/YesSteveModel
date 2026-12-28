@@ -40,7 +40,14 @@ flat out uint partitionId;
 flat out vec4 vertexTint;
 flat out vec4 overlayColor;
 flat out vec3 lightColor;
+#ifdef LAB_PBR
+out vec3 viewPosition;
+flat out vec3 viewNormal;
+flat out vec3 viewLight0;
+flat out vec3 viewLight1;
+#else
 flat out vec2 faceLight;
+#endif
 
 ivec2 unpackCoords(uint coords) {
     return ivec2(coords & 65535u, coords >> 16u);
@@ -71,9 +78,16 @@ void main() {
     lightColor = texelFetch(Lightmap, unpackCoords(light) / 16, 0).rgb;
     overlayColor = texelFetch(Overlay, unpackCoords(uint(PackedOverlay)), 0);
 
-    // Cube faces have constant normals. Compute both signs before rasterization.
     vec3 n = normalize(PoseNormal * (bones[index].normal * normal));
+#ifdef LAB_PBR
+    viewPosition = view.xyz;
+    viewNormal = normalize(mat3(ModelView) * n);
+    viewLight0 = normalize(mat3(ModelView) * Light0);
+    viewLight1 = normalize(mat3(ModelView) * Light1);
+#else
+    // Cube faces have constant normals. Compute both signs before rasterization.
     vec2 d = vec2(dot(normalize(Light0), n), dot(normalize(Light1), n));
     faceLight = min(vec2(1.0), 0.4 + 0.6 * (max(vec2(d.x, -d.x), 0.0)
                                          + max(vec2(d.y, -d.y), 0.0)));
+#endif
 }

@@ -153,12 +153,12 @@ final class RemoteAvatars {
             if (bridge != null) retirePrevious();
             try (var data = bakes.take()) {
                 var mode = owner.paletteMode(true);
-                long bytes = data.geometry().staticBytes(data.image().getWidth(), data.image().getHeight())
-                    + data.geometry().poseBytes(mode);
+                long bytes = data.staticBytes() + data.geometry().poseBytes(mode);
                 if (bytes > BUDGET - resident) {
                     reject(entry);
                     return;
                 }
+                if (data.normal() != null) owner.preparePbr();
                 entry.model = new ModelPack(data, mode);
                 uploads.put(asset.digest(), entry.model.shared);
                 resident += bytes;

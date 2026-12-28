@@ -26,6 +26,9 @@ final class AvatarSkins implements ClientSkins.RemoteAvatarReceiver {
     boolean selected;
 
     @Override
+    public boolean supportsEffects() { return true; }
+
+    @Override
     public void replace(SkinUpdate update) {
         if (!ACTIVE.equals(update.target())) {
             others.clear(update);

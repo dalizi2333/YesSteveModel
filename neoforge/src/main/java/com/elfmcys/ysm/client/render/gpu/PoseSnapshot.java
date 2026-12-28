@@ -35,7 +35,7 @@ final class PoseSnapshot {
             int parent = parent(i);
             physical[i] = isSpring(i) || parent >= 0 && physical[parent];
         }
-        springs = rig.springs() == 0 ? null : new VisualSprings(rig);
+        springs = rig.springs() == 0 || rig.constraints() != null ? null : new VisualSprings(rig);
     }
 
     private boolean isSpring(int i) {

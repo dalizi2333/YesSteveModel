@@ -58,6 +58,9 @@ public final class PlayerModels {
     @FunctionalInterface
     public interface PoseSource {
         void evaluate(BoneAttributes bones);
+
+        /** Resolve the active condition on the host. Return false while an extra animation holds a bind pose. */
+        default boolean physicsActive() { return true; }
     }
 
     private PoseSource poseSource;
@@ -312,7 +315,13 @@ public final class PlayerModels {
     }
 
     ModelPack upload(ModelPack.Prepared prepared) {
-        return new ModelPack(prepared, paletteMode(prepared.session()));
+        var mode = paletteMode(prepared.session());
+        if (prepared.normal() != null) preparePbr();
+        return new ModelPack(prepared, mode);
+    }
+
+    void preparePbr() {
+        pipeline.preparePbr();
     }
 
     BonePalette paletteMode(boolean session) {
@@ -461,7 +470,8 @@ public final class PlayerModels {
             LIGHT0, LIGHT1, body.tint, body.light, body.overlay, fog.color, Math.min(fog.environmentalStart, fog.renderDistanceStart),
             Math.min(fog.environmentalEnd, fog.renderDistanceEnd), 1, texture,
             ((GlTexture)renderer.overlayTexture().getTextureView().texture()).glId(),
-            ((GlTexture)renderer.levelLightmap().texture()).glId(), depth.glId(), target.width, target.height);
+            ((GlTexture)renderer.levelLightmap().texture()).glId(), depth.glId(), target.width, target.height,
+            pack.normalTexture, pack.specularTexture);
         var probe = drawingRemote ? null : observer;
         if (probe != null && probe.drawProbeBody(this, pipeline.mode, inputs, pack.width, pack.height)) return false;
         var driver = pack.driver;
@@ -470,6 +480,7 @@ public final class PlayerModels {
         boolean timed = probe != null && probe.startTiming(null);
         if (!driver.solved(frame)) {
             pack.model.locals(driver.host, body.headYaw, body.headPitch, body.walkPhase, body.walkSpeed, body.crouching, left, right);
+            pack.model.applyMotions(driver.host, body.tick, body.walkSpeed, body.crouching, false);
             driver.solve(frame, body.tick, body.posX, body.posY, body.posZ, body.bodyYaw, body.scale * pack.width, body.scale * pack.height,
                 drawingRemote ? null : poseSource, !drawingRemote && physicalQueries, pack.palette, timed ? null : probe);
         }
@@ -500,7 +511,7 @@ public final class PlayerModels {
             new Vector4f(), 100, 101, 0, variants.texture(variants.selected),
             ((GlTexture)renderer.overlayTexture().getTextureView().texture()).glId(),
             ((GlTexture)renderer.levelLightmap().texture()).glId(),
-            ((GlTexture)hand.depth().texture()).glId(), hand.width(), hand.height());
+            ((GlTexture)hand.depth().texture()).glId(), hand.width(), hand.height(), pack.normalTexture, pack.specularTexture);
         if (!submit(part.mesh(), part.palette(), inputs, 0)) return;
         event.setCanceled(true);
         if (observer != null) observer.drawn(event.getArm(), part.bones(), part.mesh().solidCount, part.mesh().translucentCount);

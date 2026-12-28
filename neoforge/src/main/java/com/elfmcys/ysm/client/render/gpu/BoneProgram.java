@@ -14,10 +14,14 @@ final class BoneProgram implements AutoCloseable {
     private final int fogColor, fogStart, fogEnd, fogShape;
 
     BoneProgram(boolean resolve, boolean oit, BonePalette mode) {
+        this(resolve, oit, mode, false);
+    }
+
+    BoneProgram(boolean resolve, boolean oit, BonePalette mode, boolean pbr) {
         id = glCreateProgram();
         try {
-            attach(GL_VERTEX_SHADER, resolve ? "fullscreen.vert" : "bones.vert", false, mode);
-            attach(GL_FRAGMENT_SHADER, resolve ? "resolve.frag" : "surface.frag", oit, mode);
+            attach(GL_VERTEX_SHADER, resolve ? "fullscreen.vert" : "bones.vert", false, mode, pbr);
+            attach(GL_FRAGMENT_SHADER, resolve ? "resolve.frag" : "surface.frag", oit, mode, pbr);
             glLinkProgram(id);
             if (glGetProgrami(id, GL_LINK_STATUS) == GL_FALSE)
                 throw new IllegalStateException(glGetProgramInfoLog(id));
@@ -29,6 +33,10 @@ final class BoneProgram implements AutoCloseable {
                 glUniform1i(location("Base"), 0);
                 glUniform1i(location("Overlay"), 1);
                 glUniform1i(location("Lightmap"), 2);
+                if (pbr) {
+                    glUniform1i(location("NormalMap"), 3);
+                    glUniform1i(location("SpecularMap"), 4);
+                }
                 if (mode == BonePalette.UBO) {
                     int block = glGetUniformBlockIndex(id, "Bones");
                     if (block == GL_INVALID_INDEX || glGetActiveUniformBlocki(id, block, GL_UNIFORM_BLOCK_DATA_SIZE)
@@ -56,7 +64,7 @@ final class BoneProgram implements AutoCloseable {
         }
     }
 
-    private void attach(int stage, String file, boolean oit, BonePalette mode) {
+    private void attach(int stage, String file, boolean oit, BonePalette mode, boolean pbr) {
         String text;
         try (var source = BoneProgram.class.getResourceAsStream("/assets/ysm/shaders/gpu/" + file)) {
             if (source == null)
@@ -65,6 +73,8 @@ final class BoneProgram implements AutoCloseable {
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
+        if (pbr)
+            text = text.replace("#version 330 core", "#version 330 core\n#define LAB_PBR");
         if (mode == BonePalette.SSBO && file.equals("bones.vert"))
             text = text.replace("#version 330 core", org.lwjgl.opengl.GL.getCapabilities().OpenGL43
                 ? "#version 430 core\n#define STORAGE"

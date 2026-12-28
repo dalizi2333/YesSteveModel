@@ -6,8 +6,12 @@ import java.nio.ByteBuffer;
 import java.util.Map;
 
 /** Parent-first rig and optional local visual springs. This sidecar is not part of the YSM schema. */
-record PoseRig(ByteBuffer skeleton, int springs) {
+record PoseRig(ByteBuffer skeleton, int springs, ByteBuffer constraints) {
     static final int STRIDE = 48;
+
+    PoseRig(ByteBuffer skeleton, int springs) {
+        this(skeleton, springs, null);
+    }
 
     static PoseRig build(ByteBuffer data, Map<String, Integer> indices, JsonObject config) {
         if (config == null) return new PoseRig(data, 0);

@@ -2,8 +2,9 @@
 param(
     [string] $JavaHome,
     [string] $FlywheelRoot,
-    [ValidateSet('33', '41')] [string] $Context = '33',
-    [ValidateSet('ubo', 'ssbo')] [string] $Palette = 'ssbo'
+    [ValidateSet('33', '41', '43')] [string] $Context = '33',
+    [ValidateSet('ubo', 'ssbo')] [string] $Palette = 'ssbo',
+    [string] $Avatar
 )
 $ErrorActionPreference = 'Stop'
 $java = if ($JavaHome) { Join-Path $JavaHome 'bin/java.exe' } else { (Get-Command java.exe).Source }
@@ -38,6 +39,7 @@ $jars = @(
 )
 $sources = @(
     "$PSScriptRoot/RenderProbe.java"
+    "$PSScriptRoot/PhysicsProbe.java"
     foreach ($name in 'DrawInputs', 'StaticMesh', 'BoneProgram', 'BonePipeline') {
         Join-Path $src "$name.java"
     }
@@ -46,9 +48,11 @@ $null = New-Item -ItemType Directory -Path $out -Force
 & $javac --release 25 -encoding UTF-8 -proc:none -d $out -cp ($jars -join ';') -sourcepath "$root/src/main/java;$root/../model/src/main/java" @sources
 if ($LASTEXITCODE) { throw 'RenderProbe compilation failed' }
 $classpath = @($out, "$root/src/main/resources") + $jars
+$assetArgs = @()
+if ($Avatar) { $assetArgs += (Resolve-Path -LiteralPath $Avatar).Path }
 Push-Location -LiteralPath $out
 try {
-    & $java --enable-native-access=ALL-UNNAMED "-Dprobe.context=$Context" "-Dysm.gpu.palette=$Palette" -cp ($classpath -join ';') com.elfmcys.ysm.client.render.gpu.RenderProbe
+    & $java --enable-native-access=ALL-UNNAMED "-Dprobe.context=$Context" "-Dysm.gpu.palette=$Palette" -cp ($classpath -join ';') com.elfmcys.ysm.client.render.gpu.RenderProbe @assetArgs
     if ($LASTEXITCODE) { throw "RenderProbe failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location

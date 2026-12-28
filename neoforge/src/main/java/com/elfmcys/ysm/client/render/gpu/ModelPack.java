@@ -20,6 +20,8 @@ final class ModelPack implements AutoCloseable {
     final YsmModel model;
     final StaticMesh mesh;
     final int texture;
+    final int normalTexture;
+    final int specularTexture;
     final int textureWidth;
     final int textureHeight;
     final byte[] coverage;
@@ -33,8 +35,10 @@ final class ModelPack implements AutoCloseable {
 
     /** No owner, player state, arm meshes or per-instance driver retained by the shared upload. */
     record Body(YsmModel model, StaticMesh mesh, int texture, int textureWidth, int textureHeight,
-                float width, float height, PoseRig rig, BonePalette mode) {
+                float width, float height, PoseRig rig, BonePalette mode, int normalTexture, int specularTexture) {
         void close() {
+            if (specularTexture != 0) glDeleteTextures(specularTexture);
+            if (normalTexture != 0) glDeleteTextures(normalTexture);
             glDeleteTextures(texture);
             mesh.close();
             model.close();
@@ -42,9 +46,17 @@ final class ModelPack implements AutoCloseable {
     }
 
     /** Owns all CPU upload buffers until adopted or discarded. Contains no GL resources. */
-    record Prepared(String name, NativeImage image, BakedAvatar geometry, byte[] coverage, boolean session) implements AutoCloseable {
+    record Prepared(String name, NativeImage image, BakedAvatar geometry, byte[] coverage, boolean session,
+                    NativeImage normal, NativeImage specular) implements AutoCloseable {
+        long staticBytes() {
+            int w = image.getWidth(), h = image.getHeight();
+            return geometry.staticBytes(w, h) + (normal == null ? 0 : 8L * w * h);
+        }
+
         @Override
         public void close() {
+            if (specular != null) specular.close();
+            if (normal != null) normal.close();
             geometry.close();
             image.close();
         }
@@ -80,20 +92,26 @@ final class ModelPack implements AutoCloseable {
         mesh = new StaticMesh(model.vertices(), model.solidCount(), model.translucentCount());
         Arm left = null, right = null;
         PoseDriver candidate = null;
+        int base = 0, normal = 0;
         try {
             driver = candidate = new PoseDriver(geometry.rig(), model, mode, data.session);
             leftArm = left = Arm.upload(geometry.left());
             rightArm = right = Arm.upload(geometry.right());
-            texture = upload(data.image);
+            texture = base = upload(data.image);
+            normalTexture = normal = data.normal == null ? 0 : upload(data.normal);
+            specularTexture = data.specular == null ? 0 : upload(data.specular);
         } catch (RuntimeException | Error failure) {
+            if (normal != 0) glDeleteTextures(normal);
+            if (base != 0) glDeleteTextures(base);
             if (candidate != null) candidate.close();
             if (right != null) right.mesh().close();
             if (left != null) left.mesh().close();
             mesh.close();
             throw failure;
         }
-        var body = new Body(model, mesh, texture, textureWidth, textureHeight, width, height, geometry.rig(), mode);
-        shared = new SharedBody<>(body, geometry.staticBytes(textureWidth, textureHeight), geometry.poseBytes(mode), Body::close);
+        var body = new Body(model, mesh, texture, textureWidth, textureHeight, width, height, geometry.rig(), mode,
+            normalTexture, specularTexture);
+        shared = new SharedBody<>(body, data.staticBytes(), geometry.poseBytes(mode), Body::close);
     }
 
     /** Another tracked player using a live remote upload. Its pose, history and palette remain private. */
@@ -103,6 +121,8 @@ final class ModelPack implements AutoCloseable {
         model = body.model;
         mesh = body.mesh;
         texture = body.texture;
+        normalTexture = body.normalTexture;
+        specularTexture = body.specularTexture;
         textureWidth = body.textureWidth;
         textureHeight = body.textureHeight;
         width = body.width;
@@ -151,19 +171,29 @@ final class ModelPack implements AutoCloseable {
             }
             var geometry = BakedAvatar.bake(asset.bodyJson(), arms, asset.widthScale(), asset.heightScale(),
                 asset.physics(), asset.fromManifest(), w, h, alpha);
-            return new Prepared(name, image, geometry, coverage, false);
+            return new Prepared(name, image, geometry, coverage, false, null, null);
         } catch (RuntimeException | Error failure) {
             image.close();
             throw failure;
         }
     }
 
-    /** Worker only. The bounded avatar format carries no manifest, file references or physics. */
+    /** Worker only. FWY2 adds validated data, never manifest paths or executable controller scripts. */
     static Prepared prepare(SkinAsset asset, boolean arms) {
         var geometry = BakedAvatar.session(asset, arms);
+        NativeImage image = null, normal = null, specular = null;
         try {
-            return new Prepared("@session", ClientSkins.image(asset.palette()), geometry, null, true);
+            image = ClientSkins.image(asset.palette());
+            var effects = SessionFeatures.effects(asset);
+            if (effects != null && effects.normal() != null) {
+                normal = ClientSkins.image(effects.normal());
+                specular = ClientSkins.image(effects.specular());
+            }
+            return new Prepared("@session", image, geometry, null, true, normal, specular);
         } catch (RuntimeException | Error failure) {
+            if (specular != null) specular.close();
+            if (normal != null) normal.close();
+            if (image != null) image.close();
             geometry.close();
             throw failure;
         }

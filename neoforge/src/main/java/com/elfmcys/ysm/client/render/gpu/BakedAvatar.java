@@ -12,8 +12,17 @@ record BakedAvatar(YsmModel body, YsmModel left, YsmModel right, float width, fl
         var avatar = asset.avatar();
         if (avatar == null) throw new IllegalArgumentException("Expected an avatar asset");
         var pixels = asset.palette();
-        return bake(avatar.bodyJson(), arms ? avatar.armJson() : null, avatar.widthScale(), avatar.heightScale(), null, false,
+        var effects = SessionFeatures.effects(asset);
+        var baked = bake(avatar.bodyJson(), arms ? avatar.armJson() : null, avatar.widthScale(), avatar.heightScale(),
+            SessionFeatures.physics(effects), false,
             pixels.width(), pixels.height(), (x, y) -> pixels.argb(x, y) >>> 24);
+        try {
+            if (effects != null) baked.body.motions = SessionFeatures.bind(baked.body, effects);
+            return baked;
+        } catch (RuntimeException | Error failure) {
+            baked.close();
+            throw failure;
+        }
     }
 
     /** Body-only vertex and RGBA8 storage. Each pose solver owns its own buffers. */
@@ -33,7 +42,7 @@ record BakedAvatar(YsmModel body, YsmModel left, YsmModel right, float width, fl
                             boolean fromManifest, int w, int h, IntBinaryOperator alpha) {
         YsmModel body = null, left = null, right = null;
         try {
-            body = YsmModel.read(new StringReader(main), w, h, alpha);
+            body = YsmModel.readBody(new StringReader(main), w, h, alpha, fromManifest ? physics : null);
             if (arms != null) {
                 left = YsmModel.readArm(new StringReader(arms), w, h, alpha, true);
                 right = YsmModel.readArm(new StringReader(arms), w, h, alpha, false);

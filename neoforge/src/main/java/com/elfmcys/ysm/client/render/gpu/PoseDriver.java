@@ -46,7 +46,9 @@ final class PoseDriver implements AutoCloseable {
         if (!FORCE_CPU && !backendMissing) {
             try {
                 if (GpuPose.supported()) {
-                    solver = mode == BonePalette.SSBO ? GpuPose.storage(rig.skeleton(), scaled)
+                    solver = rig.constraints() != null
+                        ? GpuPose.constrained(rig.skeleton(), rig.constraints(), scaled, mode == BonePalette.SSBO)
+                        : mode == BonePalette.SSBO ? GpuPose.storage(rig.skeleton(), scaled)
                         : scaled ? GpuPose.scaled(rig.skeleton(), 1) : new GpuPose(rig.skeleton());
                 }
             } catch (NoClassDefFoundError missing) {
@@ -55,6 +57,10 @@ final class PoseDriver implements AutoCloseable {
             } catch (RuntimeException | LinkageError failure) {
                 if (!session) LOG.warn("Flywheel compute unavailable, using Java bone matrices", failure);
             }
+        }
+        if (rig.constraints() != null) {
+            if (solver == null) LOG.warn("Local visual constraints need GPU compute. Showing animation only");
+            else LOG.info("Local visual constraint approximation enabled. Dynamic attachment queries unavailable");
         }
         if (!session) LOG.info("YSM pose backend={} stride={} bones={} activeSprings={} palette={}", solver == null ? "cpu" : "compute",
             scaled ? BoneAttributes.STRIDE : PoseRig.STRIDE, attributes.count(), rig.springs(), mode == BonePalette.SSBO ? "ssbo" : "ubo");
@@ -70,6 +76,7 @@ final class PoseDriver implements AutoCloseable {
                PlayerModels.PoseSource source, boolean physicalQueries, ByteBuffer cpu, PlayerModels.DrawObserver observer) {
         if (solved(frame)) return;
         ByteBuffer input = host;
+        boolean physicsActive = true;
         if (source != failedSource) failedSource = null;
         if (source != null && failedSource == null) {
             if (extended == null)
@@ -77,10 +84,12 @@ final class PoseDriver implements AutoCloseable {
             try {
                 attributes.fromHost(host);
                 source.evaluate(attributes);
+                physicsActive = source.physicsActive();
                 attributes.pack(extended);
                 input = extended;
             } catch (RuntimeException failure) {
                 failedSource = source;
+                physicsActive = true;
                 if (!session) LOG.warn("Invalid pose source for this installation, using the host animation", failure);
             }
         }
@@ -88,7 +97,8 @@ final class PoseDriver implements AutoCloseable {
         if (change) configure(!scaled);
         double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
         double elapsed = tick - lastTick;
-        boolean mirror = physicalQueries || observer != null;
+        boolean constrained = rig.constraints() != null;
+        boolean mirror = !constrained && (physicalQueries || observer != null);
         boolean reset = change || mirror && !mirrored || lastSource != source || lastFrame < 0 || frame != lastFrame + 1
             || elapsed < 0 || elapsed > 5 || dx * dx + dy * dy + dz * dz > 4 || !(width > 0 && height > 0);
         double angle = Math.toRadians(180 - yaw);
@@ -102,15 +112,18 @@ final class PoseDriver implements AutoCloseable {
         palette = 0;
         if (solver != null) {
             try {
-                palette = solver.solve(input, seconds, mx, my, mz, turn, reset);
+                palette = constrained
+                    ? solver.solveConstrained(input, seconds, mx, my, mz, turn, reset, physicsActive, true)
+                    : solver.solve(input, seconds, mx, my, mz, turn, reset);
             } catch (RuntimeException | LinkageError failure) {
                 close();
                 reset = true;
-                if (!session) LOG.warn("Disabling compute for the current skin, using Java pose and physics", failure);
+                if (!session) LOG.warn(constrained ? "GPU visual constraints failed, showing animation only"
+                    : "Disabling compute for the current skin, using Java pose and physics", failure);
             }
         }
         // Keep a Java history only for the CPU fallback, consumers of animated attachments or the test probe.
-        snapshot.begin(input, scaled, palette == 0 || mirror, seconds, mx, my, mz, turn, reset);
+        snapshot.begin(input, scaled, !constrained && (palette == 0 || mirror), seconds, mx, my, mz, turn, reset);
         mirrored = mirror;
         lastYaw = yaw;
         if (palette == 0 || observer != null) snapshot.write(cpu);

@@ -42,10 +42,11 @@ public final class RenderProbe {
                 RenderSystem.initRenderThread();
                 long initialBytes = FlwMemoryTracker.getGpuMemory();
                 new RenderProbe().run();
+                if (args.length == 1) PhysicsProbe.run(java.nio.file.Path.of(args[0]));
                 if (FlwMemoryTracker.getGpuMemory() != initialBytes)
                     throw new AssertionError("Flywheel GPU memory was not released");
                 checkError("cleanup");
-                System.out.println("PASS: GPU bone transforms, alpha split, OIT order, depth and draw state");
+                System.out.println("PASS: GPU bone transforms, labPBR, alpha split, OIT order, depth and draw state");
             } finally {
                 glfwDestroyWindow(window);
             }
@@ -85,6 +86,11 @@ public final class RenderProbe {
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, hostBuffer);
             glBindBuffer(GL_COPY_WRITE_BUFFER, hostBuffer);
             glBindSampler(1, hostSampler);
+            for (int i = 3; i <= 4; i++) {
+                glActiveTexture(GL_TEXTURE0 + i);
+                glBindTexture(GL_TEXTURE_2D, i == 3 ? base : overlay);
+                glBindSampler(i, hostSampler);
+            }
             glActiveTexture(GL_TEXTURE5);
             glEnable(GL_DEPTH_TEST);
             glEnable(GL_CULL_FACE);
@@ -97,6 +103,7 @@ public final class RenderProbe {
                 checkError("pipeline init");
                 checkBones(pipeline, inputs);
                 checkTransparency(pipeline, inputs);
+                checkMaterials(pipeline, inputs);
             }
         } finally {
             glDeleteSamplers(hostSampler);
@@ -105,6 +112,61 @@ public final class RenderProbe {
             glDeleteFramebuffers(target);
             glDeleteTextures(new int[] {color, depth, base, overlay, light});
         }
+    }
+
+    private void checkMaterials(BonePipeline pipeline, DrawInputs inputs) {
+        int[] before = state();
+        pipeline.preparePbr();
+        if (!Arrays.equals(before, state())) throw new AssertionError("Material program init changed draw state");
+        int normal = glGenTextures(), specular = glGenTextures();
+        try (var solid = mesh(1, WHITE); var mixed = mesh(0, RED)) {
+            var pbr = new DrawInputs(inputs.modelView(), inputs.projection(), inputs.pose(), inputs.normal(),
+                inputs.light0(), inputs.light1(), inputs.argb(), inputs.packedLight(), inputs.packedOverlay(),
+                inputs.fogColor(), inputs.fogStart(), inputs.fogEnd(), inputs.fogShape(), inputs.baseTexture(),
+                inputs.overlayTexture(), inputs.lightTexture(), inputs.depthTexture(), SIZE, SIZE, normal, specular);
+            bone(0xffffffff, 0, true);
+            // White dielectric with one front light, the other tangent. 255 disables emission.
+            material(normal, 128, 128, 255, 255);
+            material(specular, 0, 0, 0, 255);
+            draw(pipeline, solid, pbr);
+            float flat = (float)Math.sqrt(0.16 + 0.78);
+            pixel("flat dielectric", CENTER, flat, flat, flat, 1);
+            material(normal, 128, 255, 255, 255);
+            float tilted = (float)Math.sqrt(0.16 + 0.78 * Math.sqrt(255) / 128);
+            draw(pipeline, solid, pbr);
+            pixel("tangent-space normal", CENTER, tilted, tilted, tilted, 1);
+            draw(pipeline, mixed, pbr);
+            pixel("translucent material", CENTER, tilted * HALF, 0, 0, HALF);
+            depth("translucent material depth", 1);
+            material(specular, 0, 0, 0, 254);
+            draw(pipeline, mixed, pbr);
+            pixel("emissive material", CENTER, HALF, 0, 0, HALF);
+
+            material(normal, 128, 128, 255, 255);
+            material(specular, 0, 231, 0, 255);
+            draw(pipeline, solid, pbr);
+            float gold = (float)Math.sqrt(0.66 + 0.78 * 0.25);
+            pixel("gold", CENTER, gold, gold * (float)Math.sqrt(0.766), gold * (float)Math.sqrt(0.336), 1);
+            material(specular, 200, 231, 0, 255);
+            draw(pipeline, solid, pbr);
+            pixel("polished gold at reflection peak", CENTER, 1, 1, 1, 1);
+            draw(pipeline, solid, inputs);
+            pixel("plain after material", CENTER, 1, 1, 1, 1);
+        } finally {
+            glDeleteTextures(normal);
+            glDeleteTextures(specular);
+        }
+    }
+
+    private static void material(int id, int r, int g, int b, int a) {
+        int unpack = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
+        int texture = glGetInteger(GL_TEXTURE_BINDING_2D);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_FLOAT,
+            new float[]{r / 255f, g / 255f, b / 255f, a / 255f});
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack);
     }
 
     private void checkBones(BonePipeline pipeline, DrawInputs inputs) {
@@ -175,7 +237,9 @@ public final class RenderProbe {
             for (int corner : new int[] {0, 1, 3, 3, 2, 0}) {
                 vertices.putFloat((corner & 1) == 0 ? -0.25f : 0.25f);
                 vertices.putFloat((corner & 2) == 0 ? -0.25f : 0.25f).putFloat(z);
-                vertices.putFloat((texels[i] + 0.5f) / 5).putFloat(0.5f);
+                // Span the interior of one texel so derivative-based normal mapping has a real UV basis.
+                vertices.putFloat((texels[i] + ((corner & 1) == 0 ? 0.1f : 0.9f)) / 5)
+                    .putFloat((corner & 2) == 0 ? 0.1f : 0.9f);
                 vertices.putFloat(0).putFloat(0).putFloat(1).putInt(partition << 16 | boneIndex);
             }
         }
@@ -202,8 +266,8 @@ public final class RenderProbe {
         int[] viewport = new int[4];
         glGetIntegerv(GL_VIEWPORT, viewport);
         int active = glGetInteger(GL_ACTIVE_TEXTURE);
-        int[] slots = new int[6];
-        for (int i = 0; i < 3; i++) {
+        int[] slots = new int[10];
+        for (int i = 0; i < 5; i++) {
             glActiveTexture(GL_TEXTURE0 + i);
             slots[2 * i] = glGetInteger(GL_TEXTURE_BINDING_2D);
             slots[2 * i + 1] = glGetInteger(GL_SAMPLER_BINDING);
@@ -214,6 +278,7 @@ public final class RenderProbe {
         return new int[] {
             viewport[0], viewport[1], viewport[2], viewport[3], mask.getInt(0),
             slots[0], slots[1], slots[2], slots[3], slots[4], slots[5],
+            slots[6], slots[7], slots[8], slots[9],
             glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING), glGetInteger(GL_READ_FRAMEBUFFER_BINDING),
             glGetInteger(GL_CURRENT_PROGRAM), glGetInteger(GL_VERTEX_ARRAY_BINDING), active,
             glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING),

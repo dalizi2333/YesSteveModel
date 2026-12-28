@@ -17,6 +17,7 @@ final class BonePipeline implements AutoCloseable {
     private final BoneProgram opaque;
     private final BoneProgram translucent;
     private final BoneProgram resolve;
+    private BoneProgram pbrOpaque, pbrTranslucent;
     private final int sampler;
     private final int upload;
     private int uploadBytes;
@@ -58,6 +59,23 @@ final class BonePipeline implements AutoCloseable {
         fbo = glGenFramebuffers();
     }
 
+    /** Compile once at upload time, before the first replacement can hide a vanilla player. */
+    void preparePbr() {
+        if (pbrOpaque != null) return;
+        int program = glGetInteger(GL_CURRENT_PROGRAM);
+        BoneProgram solid = null;
+        try {
+            solid = new BoneProgram(false, false, mode, true);
+            pbrTranslucent = new BoneProgram(false, true, mode, true);
+            pbrOpaque = solid;
+        } catch (RuntimeException | Error failure) {
+            if (solid != null) solid.close();
+            throw failure;
+        } finally {
+            glUseProgram(program);
+        }
+    }
+
     void draw(StaticMesh mesh, ByteBuffer bones, DrawInputs d) {
         draw(mesh, bones, d, 0);
     }
@@ -66,7 +84,9 @@ final class BonePipeline implements AutoCloseable {
         if (!bones.isDirect() || bones.remaining() == 0 || bones.remaining() > mode.maxBones * YsmModel.BONE_STRIDE ||
             bones.remaining() % YsmModel.BONE_STRIDE != 0 || d.width() <= 0 || d.height() <= 0 || d.depthTexture() == 0)
             throw new IllegalArgumentException("Invalid GPU skinning inputs");
-        try (var state = new PassState(mode)) {
+        boolean pbr = d.pbr();
+        if (pbr) preparePbr();
+        try (var state = new PassState(mode, pbr)) {
             // Validate both targets before the first write. Never replay a partially submitted mesh.
             boolean blend = mesh.translucentCount > 0 || d.argb() >>> 24 != 255;
             if (blend) {
@@ -94,13 +114,17 @@ final class BonePipeline implements AutoCloseable {
             texture(0, d.baseTexture());
             texture(1, d.overlayTexture());
             texture(2, d.lightTexture());
+            if (pbr) {
+                texture(3, d.normalTexture());
+                texture(4, d.specularTexture());
+            }
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDepthMask(true);
             glDisable(GL_CULL_FACE);
             glDisablei(GL_BLEND, 0);
             glColorMaski(0, true, true, true, true);
-            opaque.bind(d);
+            (pbr ? pbrOpaque : opaque).bind(d);
             glDrawArrays(GL_TRIANGLES, 0, mesh.solidCount + mesh.translucentCount);
             if (!blend) return;
 
@@ -111,7 +135,7 @@ final class BonePipeline implements AutoCloseable {
             glDepthMask(false);
             PassState.blend(0, GL_ONE, GL_ONE, GL_ONE, GL_ONE);
             PassState.blend(1, GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
-            translucent.bind(d);
+            (pbr ? pbrTranslucent : translucent).bind(d);
             int first = d.argb() >>> 24 == 255 ? mesh.solidCount : 0;
             glDrawArrays(GL_TRIANGLES, first, mesh.solidCount + mesh.translucentCount - first);
 
@@ -167,5 +191,7 @@ final class BonePipeline implements AutoCloseable {
         opaque.close();
         translucent.close();
         resolve.close();
+        if (pbrOpaque != null) pbrOpaque.close();
+        if (pbrTranslucent != null) pbrTranslucent.close();
     }
 }

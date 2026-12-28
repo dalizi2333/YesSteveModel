@@ -2,6 +2,7 @@ package com.elfmcys.ysm.client.render.gpu;
 
 import com.google.gson.JsonObject;
 import com.elfmcys.ysm.model.BedrockGeometry;
+import com.elfmcys.ysm.model.VisualConstraints;
 import java.io.Reader;
 import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
@@ -32,6 +33,7 @@ final class YsmModel implements AutoCloseable {
     private final Bone[] bones;
     private final Matrix3f normal = new Matrix3f();
     private final float hipHeight;
+    private PoseRig visualRig;
 
     private YsmModel(Bone[] bones, BedrockGeometry mesh, Arena storage) {
         this.bones = bones;
@@ -52,7 +54,11 @@ final class YsmModel implements AutoCloseable {
 
     /** Consumes the selected main geometry only. The reader and the texture remain owned by the caller. */
     static YsmModel read(Reader geometry, int imageWidth, int imageHeight, IntBinaryOperator alphaAt) {
-        return read(geometry, imageWidth, imageHeight, alphaAt, null);
+        return read(geometry, imageWidth, imageHeight, alphaAt, null, null);
+    }
+
+    static YsmModel readBody(Reader geometry, int width, int height, IntBinaryOperator alpha, JsonObject manifestPhysics) {
+        return read(geometry, width, height, alpha, null, manifestPhysics);
     }
 
     /**
@@ -60,11 +66,11 @@ final class YsmModel implements AutoCloseable {
      * opposite arm and Background do not contribute. A missing root returns null so the host can draw that hand.
      */
     static YsmModel readArm(Reader geometry, int imageWidth, int imageHeight, IntBinaryOperator alphaAt, boolean left) {
-        return read(geometry, imageWidth, imageHeight, alphaAt, left ? "LeftArm" : "RightArm");
+        return read(geometry, imageWidth, imageHeight, alphaAt, left ? "LeftArm" : "RightArm", null);
     }
 
     private static YsmModel read(Reader geometry, int imageWidth, int imageHeight, IntBinaryOperator alphaAt,
-        String armRoot) {
+        String armRoot, JsonObject manifestPhysics) {
         var mesh = BedrockGeometry.read(geometry, imageWidth, imageHeight, alphaAt, armRoot);
         if (mesh == null) return null;
         var ordered = new Bone[mesh.nodes().size()];
@@ -74,7 +80,14 @@ final class YsmModel implements AutoCloseable {
         }
         var storage = Arena.ofShared();
         try {
-            return new YsmModel(ordered, mesh, storage);
+            var result = new YsmModel(ordered, mesh, storage);
+            if (VisualConstraints.requiresConstraints(manifestPhysics)) {
+                if (ordered.length > 128)
+                    throw new IllegalArgumentException("Visual constraints currently support up to 128 bones");
+                var constraints = VisualConstraints.compile(mesh, manifestPhysics);
+                result.visualRig = new PoseRig(constraints.skeleton(), constraints.dynamicBones(), constraints.constraints());
+            }
+            return result;
         } catch (RuntimeException | Error failure) {
             storage.close();
             throw failure;
@@ -94,6 +107,13 @@ final class YsmModel implements AutoCloseable {
         return translucentCount;
     }
 
+    SessionFeatures.Motion[] motions;
+
+    void applyMotions(ByteBuffer locals, double tick, float speed, boolean crouching, boolean preview) {
+        if (motions == null || !Double.isFinite(tick)) return;
+        for (var motion : motions) motion.sample(locals, tick, speed, crouching, preview);
+    }
+
     int boneCount() {
         return bones.length;
     }
@@ -107,6 +127,7 @@ final class YsmModel implements AutoCloseable {
     }
 
     PoseRig rig(JsonObject physics, boolean fromManifest) {
+        if (visualRig != null && fromManifest) return visualRig;
         var data = ByteBuffer.allocateDirect(bones.length * PoseRig.STRIDE).order(ByteOrder.nativeOrder());
         var indices = new HashMap<String, Integer>();
         for (var bone : bones) {

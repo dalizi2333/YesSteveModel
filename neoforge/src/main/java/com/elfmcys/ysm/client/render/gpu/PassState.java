@@ -20,13 +20,14 @@ final class PassState implements AutoCloseable {
     private final int func = glGetInteger(GL_DEPTH_FUNC);
     private final boolean write = glGetBoolean(GL_DEPTH_WRITEMASK);
     private final boolean cull = glIsEnabled(GL_CULL_FACE);
-    private final int[] textures = new int[3];
-    private final int[] samplers = new int[3];
+    private final int[] textures, samplers;
     private final Blend[] blend = {new Blend(0), new Blend(1)};
     private final int[] viewport = new int[4];
 
-    PassState(BonePalette mode) {
+    PassState(BonePalette mode, boolean pbr) {
         this.mode = mode;
+        textures = new int[pbr ? 5 : 3];
+        samplers = new int[textures.length];
         buffer = glGetInteger(mode.binding);
         palette = glGetIntegeri(mode.binding, 0);
         start = glGetInteger64i(mode.start, 0);

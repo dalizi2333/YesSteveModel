@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Synthetic FWY1. No model folders, local templates, GL context or third-party assets. */
+/** Synthetic FWY1 and FWY2. No model folders, local templates, GL context or third-party assets. */
 final class SessionAvatarTest {
     private static final int COLOR = 0xff1852b3;
 
@@ -32,6 +32,48 @@ final class SessionAvatarTest {
             bone(out, "RightArm");
         }
         return SkinAsset.decode(bytes.toByteArray());
+    }
+
+    private static SkinAsset animated(int trigger) throws IOException {
+        byte[] base = avatar(COLOR).encoded();
+        base[3] = '2';
+        var bytes = new ByteArrayOutputStream();
+        bytes.write(base);
+        try (var out = new DataOutputStream(bytes)) {
+            out.writeByte(6);
+            out.writeByte(1);
+            out.writeByte(4);
+            out.writeBytes("Head");
+            for (float v : new float[]{0, -4, 0, 16, 40, 15, 2}) out.writeFloat(v);
+            out.writeByte(1);
+            out.writeByte(4);
+            out.writeBytes("Head");
+            out.writeByte(trigger);
+            out.writeShort(40);
+            for (float v : new float[]{0, 0, 12, -10}) out.writeFloat(v);
+        }
+        return SkinAsset.decode(bytes.toByteArray());
+    }
+
+    @Test
+    void bindsSpringsAndSamplesEachTriggerOnTopOfFreshHostAngles() throws IOException {
+        var locals = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
+        for (int trigger = 0; trigger <= 4; trigger++) {
+            try (var data = BakedAvatar.session(animated(trigger), false)) {
+                assertEquals(1, data.rig().springs());
+                assertEquals(-.25f, data.rig().skeleton().getFloat(20));
+                for (int state = 1; state <= 4; state++) {
+                    float speed = state == 2 ? 1 : 0;
+                    for (double tick : new double[]{10, 50, 30, 10}) {
+                        data.body().locals(locals, .4f, 0, 0, speed, state == 3, null, null);
+                        data.body().applyMotions(locals, tick, speed, state == 3, state == 4);
+                        int sign = trigger == 0 || state == trigger ? (tick == 30 ? -1 : 1) : 0;
+                        assertEquals(-.4 + sign * Math.toRadians(12), locals.getFloat(4), 1e-6);
+                        assertEquals(-sign * Math.toRadians(10), locals.getFloat(8), 1e-6);
+                    }
+                }
+            }
+        }
     }
 
     private static void bone(DataOutputStream out, String name) throws IOException {

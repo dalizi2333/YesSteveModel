@@ -366,6 +366,7 @@ public final class PlayerModels {
             || RenderSystem.outputDepthTextureOverride != null) return;
         var target = Minecraft.getInstance().getMainRenderTarget();
         if (!(target.getColorTexture() instanceof GlTexture) || !(target.getDepthTexture() instanceof GlTexture)) return;
+        variants.others.beforeBodies();
         levelActive = variants.visible() != null;
         collecting = levelActive || variants.others.hasModel();
     }

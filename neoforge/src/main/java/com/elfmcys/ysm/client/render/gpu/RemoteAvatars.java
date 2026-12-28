@@ -23,6 +23,9 @@ final class RemoteAvatars {
     private final SkinQueue<ModelPack.Prepared> bakes =
         new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
     private Entry working;
+    // Only the single in-flight bake may have a bridge. While it does, entries still points
+    // to the authorized old body, and working owns just the incoming replacement.
+    private AvatarSwapWindow bridge;
     private long resident;
     private boolean prune;
 
@@ -61,9 +64,28 @@ final class RemoteAvatars {
 
     boolean hasModel() { return resident != 0; }
 
+    // Terrain can take the remainder of the time budget. Decide before vanilla is suppressed.
+    void beforeBodies() {
+        if (bridge != null && bridge.expired(System.nanoTime())) retirePrevious();
+    }
+
     void clear(SkinUpdate update) {
         var id = SkinRemoteAvatarUpdate.player(update.target());
         if (id != null) remove(id);
+    }
+
+    void swap(SkinUpdate update, SkinAsset asset, long previousRevision, long deadline) {
+        var id = SkinRemoteAvatarUpdate.player(update.target());
+        var previous = entries.get(id);
+        if (previous == null || previous.model == null || previous.update.revision() != previousRevision
+            || previous.player != tracked(id) || !asset.isAvatar() || working != null || !waiting.isEmpty()
+            || uploads.containsKey(asset.digest()) || System.nanoTime() - deadline >= 0) {
+            replace(update, asset);
+            return;
+        }
+        working = new Entry(previous.player, update, asset);
+        bridge = new AvatarSwapWindow(deadline);
+        bakes.replace(() -> ModelPack.prepare(asset, false));
     }
 
     void replace(SkinUpdate update, SkinAsset asset) {
@@ -71,6 +93,7 @@ final class RemoteAvatars {
         var player = id == null ? null : tracked(id);
         var previous = entries.get(id);
         if (previous != null && previous.player == player && previous.asset.digest().equals(asset.digest())) {
+            cancelBridge(previous);
             previous.asset = asset;
             previous.update = update;
             return;
@@ -99,6 +122,8 @@ final class RemoteAvatars {
                 it.remove();
             }
         }
+        // Expiration also runs under loading overlays, where no installation can progress.
+        if (bridge != null && !bridge.allowFrame(System.nanoTime())) retirePrevious();
         if (!canUpload) return;
         if (working == null && waiting.isEmpty()) return;
         var entry = working == null ? waiting.pollFirstEntry().getValue() : working;
@@ -124,6 +149,8 @@ final class RemoteAvatars {
                 bakes.replace(() -> ModelPack.prepare(asset, false));
             }
             if (!bakes.ready()) return;
+            // Do not charge two uploads, or let any draw borrow both versions in this frame.
+            if (bridge != null) retirePrevious();
             try (var data = bakes.take()) {
                 var mode = owner.paletteMode(true);
                 long bytes = data.geometry().staticBytes(data.image().getWidth(), data.image().getHeight())
@@ -138,13 +165,32 @@ final class RemoteAvatars {
                 working = null;
             }
         } catch (RuntimeException failed) {
+            if (bridge != null) retirePrevious();
             reject(entry);
         }
+    }
+
+    private void retirePrevious() {
+        var id = working.player.getUUID();
+        bridge = null;
+        release(id, entries.put(id, working));
+    }
+
+    private void cancelBridge(Entry entry) {
+        if (bridge == null || working.player != entry.player) return;
+        bridge = null;
+        working = null;
+        bakes.clear();
     }
 
     void reject(Entry entry) {
         var id = entry.player.getUUID();
         if (entries.get(id) != entry) return;
+        // A failed draw of the outgoing body must not reject or cancel the new grant.
+        if (bridge != null && working.player == entry.player) {
+            retirePrevious();
+            return;
+        }
         remove(id);
         ClientSkins.rejectModel(entry.update, entry.asset);
     }
@@ -155,6 +201,7 @@ final class RemoteAvatars {
     }
 
     private void release(UUID id, Entry entry) {
+        cancelBridge(entry);
         waiting.remove(id);
         if (entry == working) {
             working = null;

@@ -38,6 +38,11 @@ final class AvatarSkins implements ClientSkins.RemoteAvatarReceiver {
     }
 
     @Override
+    public void swapModel(SkinUpdate update, SkinAsset asset, long previousRevision, long deadline) {
+        others.swap(update, asset, previousRevision, deadline);
+    }
+
+    @Override
     public void replaceModel(SkinUpdate update, SkinAsset asset) {
         if (!ACTIVE.equals(update.target())) {
             others.replace(update, asset);

@@ -1,0 +1,47 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
+
+group = 'dev.flywheel.aic'
+version = '0.1.0-SNAPSHOT'
+base.archivesName = 'ysm-model'
+repositories { mavenCentral() }
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+    withSourcesJar()
+}
+tasks.withType(JavaCompile).configureEach {
+    options.release = 21
+    options.encoding = 'UTF-8'
+}
+dependencies {
+    // PlayerAsset.physics() and BedrockGeometry.Node expose both types to consumers.
+    api 'com.google.code.gson:gson:2.13.2'
+    api 'org.joml:joml:1.10.8'
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.1.1'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.1.1'
+}
+test { useJUnitPlatform() }
+tasks.withType(Jar).configureEach {
+    from(['../LICENSE', '../NOTICE.md']) { into 'META-INF' }
+}
+publishing {
+    publications {
+        model(MavenPublication) {
+            from components.java
+            artifactId = 'ysm-model'
+            pom {
+                name = 'YSM Model'
+                description = 'YSM folder assets and Bedrock cuboid geometry for Java hosts'
+                licenses {
+                    license {
+                        name = 'Apache License, Version 2.0'
+                        url = 'https://www.apache.org/licenses/LICENSE-2.0'
+                    }
+                }
+            }
+        }
+    }
+}

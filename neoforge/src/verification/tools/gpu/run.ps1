@@ -2,7 +2,8 @@
 param(
     [string] $JavaHome,
     [string] $FlywheelRoot,
-    [ValidateSet('33', '41')] [string] $Context = '33'
+    [ValidateSet('33', '41')] [string] $Context = '33',
+    [ValidateSet('ubo', 'ssbo')] [string] $Palette = 'ssbo'
 )
 $ErrorActionPreference = 'Stop'
 $java = if ($JavaHome) { Join-Path $JavaHome 'bin/java.exe' } else { (Get-Command java.exe).Source }
@@ -42,12 +43,12 @@ $sources = @(
     }
 )
 $null = New-Item -ItemType Directory -Path $out -Force
-& $javac --release 25 -encoding UTF-8 -proc:none -d $out -cp ($jars -join ';') -sourcepath "$root/src/main/java" @sources
+& $javac --release 25 -encoding UTF-8 -proc:none -d $out -cp ($jars -join ';') -sourcepath "$root/src/main/java;$root/../model/src/main/java" @sources
 if ($LASTEXITCODE) { throw 'RenderProbe compilation failed' }
 $classpath = @($out, "$root/src/main/resources") + $jars
 Push-Location -LiteralPath $out
 try {
-    & $java --enable-native-access=ALL-UNNAMED "-Dprobe.context=$Context" -cp ($classpath -join ';') com.elfmcys.ysm.client.render.gpu.RenderProbe
+    & $java --enable-native-access=ALL-UNNAMED "-Dprobe.context=$Context" "-Dysm.gpu.palette=$Palette" -cp ($classpath -join ';') com.elfmcys.ysm.client.render.gpu.RenderProbe
     if ($LASTEXITCODE) { throw "RenderProbe failed ($LASTEXITCODE)" }
 } finally {
     Pop-Location

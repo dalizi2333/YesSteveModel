@@ -1,0 +1,137 @@
+package com.elfmcys.ysm.client.render.gpu;
+
+import com.mojang.logging.LogUtils;
+import dev.engine_room.flywheel.backend.pose.GpuPose;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import org.slf4j.Logger;
+
+/** Local render-thread owner of the two pose backends. No dependency on upstream native gfx or physics. */
+final class PoseDriver implements AutoCloseable {
+    private static final Logger LOG = LogUtils.getLogger();
+    private static boolean backendMissing;
+    private static final boolean FORCE_CPU = "cpu".equals(System.getProperty("ysm.gpu.pose"));
+    final PoseRig rig;
+    final BonePalette mode;
+    final BoneAttributes attributes;
+    final PoseSnapshot snapshot;
+    final ByteBuffer host;
+    private ByteBuffer extended;
+    private GpuPose solver;
+    private boolean scaled;
+    private long lastFrame = -1;
+    private double lastTick, lastX, lastY, lastZ;
+    private int palette;
+    private float lastYaw;
+    private boolean mirrored;
+    private PoseSnapshot reference;
+    private ByteBuffer baseline;
+    private PlayerModels.PoseSource failedSource;
+    private PlayerModels.PoseSource lastSource;
+
+    PoseDriver(PoseRig rig, YsmModel model, BonePalette mode) {
+        this.mode = mode;
+        this.rig = rig;
+        attributes = new BoneAttributes(model);
+        snapshot = new PoseSnapshot(rig);
+        host = ByteBuffer.allocateDirect(rig.skeleton().remaining()).order(ByteOrder.nativeOrder());
+        configure(false);
+    }
+
+    private void configure(boolean extendedInput) {
+        close();
+        scaled = extendedInput;
+        if (!FORCE_CPU && !backendMissing) {
+            try {
+                if (GpuPose.supported()) {
+                    solver = mode == BonePalette.SSBO ? GpuPose.storage(rig.skeleton(), scaled)
+                        : scaled ? GpuPose.scaled(rig.skeleton(), 1) : new GpuPose(rig.skeleton());
+                }
+            } catch (NoClassDefFoundError missing) {
+                backendMissing = true;
+                LOG.warn("Missing Flywheel pose backend ({}), using Java bone matrices", missing.getMessage());
+            } catch (RuntimeException | LinkageError failure) {
+                LOG.warn("Flywheel compute unavailable, using Java bone matrices", failure);
+            }
+        }
+        LOG.info("YSM pose backend={} stride={} bones={} activeSprings={} palette={}", solver == null ? "cpu" : "compute",
+            scaled ? BoneAttributes.STRIDE : PoseRig.STRIDE, attributes.count(), rig.springs(), mode == BonePalette.SSBO ? "ssbo" : "ubo");
+    }
+
+    boolean solved(long frame) {
+        return frame == lastFrame;
+    }
+
+    int palette() { return palette; }
+
+    void solve(long frame, double tick, double x, double y, double z, float yaw, float width, float height,
+               PlayerModels.PoseSource source, boolean physicalQueries, ByteBuffer cpu, PlayerModels.DrawObserver observer) {
+        if (solved(frame)) return;
+        ByteBuffer input = host;
+        if (source != failedSource) failedSource = null;
+        if (source != null && failedSource == null) {
+            if (extended == null)
+                extended = ByteBuffer.allocateDirect(attributes.count() * BoneAttributes.STRIDE).order(ByteOrder.nativeOrder());
+            try {
+                attributes.fromHost(host);
+                source.evaluate(attributes);
+                attributes.pack(extended);
+                input = extended;
+            } catch (RuntimeException failure) {
+                failedSource = source;
+                LOG.warn("Invalid pose source for this installation, using the host animation", failure);
+            }
+        }
+        boolean change = scaled != (input == extended);
+        if (change) configure(!scaled);
+        double dx = x - lastX, dy = y - lastY, dz = z - lastZ;
+        double elapsed = tick - lastTick;
+        boolean mirror = physicalQueries || observer != null;
+        boolean reset = change || mirror && !mirrored || lastSource != source || lastFrame < 0 || frame != lastFrame + 1
+            || elapsed < 0 || elapsed > 5 || dx * dx + dy * dy + dz * dz > 4 || !(width > 0 && height > 0);
+        double angle = Math.toRadians(180 - yaw);
+        double c = Math.cos(angle), s = Math.sin(angle);
+        float seconds = reset ? 0 : (float)(elapsed / 20);
+        float mx = reset ? 0 : (float)((dx * c - dz * s) / width);
+        float my = reset ? 0 : (float)(dy / height);
+        float mz = reset ? 0 : (float)((dx * s + dz * c) / width);
+        // Map last frame's actor-space history to the new local axes, before subtracting motion.
+        float turn = reset ? 0 : (float)Math.toRadians(yaw - lastYaw);
+        palette = 0;
+        if (solver != null) {
+            try {
+                palette = solver.solve(input, seconds, mx, my, mz, turn, reset);
+            } catch (RuntimeException | LinkageError failure) {
+                close();
+                reset = true;
+                LOG.warn("Disabling compute for the current skin, using Java pose and physics", failure);
+            }
+        }
+        // Keep a Java history only for the CPU fallback, consumers of animated attachments or the test probe.
+        snapshot.begin(input, scaled, palette == 0 || mirror, seconds, mx, my, mz, turn, reset);
+        mirrored = mirror;
+        lastYaw = yaw;
+        if (palette == 0 || observer != null) snapshot.write(cpu);
+        lastX = x;
+        lastY = y;
+        lastZ = z;
+        lastTick = tick;
+        lastFrame = frame;
+        lastSource = source;
+        if (observer != null) {
+            if (reference == null) {
+                reference = new PoseSnapshot(rig);
+                baseline = ByteBuffer.allocateDirect(cpu.capacity()).order(ByteOrder.nativeOrder());
+            }
+            reference.begin(input, scaled, false, 0, 0, 0, 0, false);
+            reference.write(baseline);
+            observer.checkPose(palette, baseline, rig, cpu);
+        }
+    }
+
+    @Override
+    public void close() {
+        if (solver != null) solver.close();
+        solver = null;
+    }
+}

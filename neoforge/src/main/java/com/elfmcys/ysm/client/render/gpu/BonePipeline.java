@@ -10,7 +10,7 @@ import static org.lwjgl.opengl.GL33C.*;
  * Only the designated render thread may create, use or release this pipeline.
  */
 final class BonePipeline implements AutoCloseable {
-    static final int PALETTE_BYTES = 128 * 128;
+    final BonePalette mode;
     private static final float[] ZERO = {0, 0, 0, 0};
     private static final float[] ONE = {1, 1, 1, 1};
 
@@ -18,7 +18,8 @@ final class BonePipeline implements AutoCloseable {
     private final BoneProgram translucent;
     private final BoneProgram resolve;
     private final int sampler;
-    private final int ubo;
+    private final int upload;
+    private int uploadBytes;
     private final int fbo;
     private int accum;
     private int reveal;
@@ -29,16 +30,16 @@ final class BonePipeline implements AutoCloseable {
         return caps.OpenGL33 && (caps.OpenGL40 || caps.GL_ARB_draw_buffers_blend);
     }
 
-    BonePipeline() {
+    BonePipeline(BonePalette mode) {
+        this.mode = mode;
         if (!supported())
             throw new IllegalStateException("Independent blending is unavailable");
         int program = glGetInteger(GL_CURRENT_PROGRAM);
-        int oldUniform = glGetInteger(GL_UNIFORM_BUFFER_BINDING);
         BoneProgram solid = null, transparent = null;
         try {
-            solid = new BoneProgram(false, false);
-            transparent = new BoneProgram(false, true);
-            resolve = new BoneProgram(true, false);
+            solid = new BoneProgram(false, false, mode);
+            transparent = new BoneProgram(false, true, mode);
+            resolve = new BoneProgram(true, false, mode);
         } catch (RuntimeException | Error failure) {
             if (solid != null) solid.close();
             if (transparent != null) transparent.close();
@@ -53,18 +54,19 @@ final class BonePipeline implements AutoCloseable {
         glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        ubo = glGenBuffers();
-        glBindBuffer(GL_UNIFORM_BUFFER, ubo);
-        glBufferData(GL_UNIFORM_BUFFER, PALETTE_BYTES, GL_STREAM_DRAW);
-        glBindBuffer(GL_UNIFORM_BUFFER, oldUniform);
+        upload = glGenBuffers();
         fbo = glGenFramebuffers();
     }
 
     void draw(StaticMesh mesh, ByteBuffer bones, DrawInputs d) {
-        if (!bones.isDirect() || bones.remaining() == 0 || bones.remaining() > PALETTE_BYTES ||
-            bones.remaining() % 128 != 0 || d.width() <= 0 || d.height() <= 0 || d.depthTexture() == 0)
+        draw(mesh, bones, d, 0);
+    }
+
+    void draw(StaticMesh mesh, ByteBuffer bones, DrawInputs d, int gpuPalette) {
+        if (!bones.isDirect() || bones.remaining() == 0 || bones.remaining() > mode.maxBones * YsmModel.BONE_STRIDE ||
+            bones.remaining() % YsmModel.BONE_STRIDE != 0 || d.width() <= 0 || d.height() <= 0 || d.depthTexture() == 0)
             throw new IllegalArgumentException("Invalid GPU skinning inputs");
-        try (var state = new PassState()) {
+        try (var state = new PassState(mode)) {
             // Validate both targets before the first write. Never replay a partially submitted mesh.
             boolean blend = mesh.translucentCount > 0 || d.argb() >>> 24 != 255;
             if (blend) {
@@ -72,8 +74,22 @@ final class BonePipeline implements AutoCloseable {
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, state.target);
             }
             glViewport(0, 0, d.width(), d.height());
-            glBindBufferBase(GL_UNIFORM_BUFFER, 0, ubo);
-            glBufferSubData(GL_UNIFORM_BUFFER, 0, bones);
+            if (gpuPalette != 0) {
+                glBindBufferBase(mode.target, 0, gpuPalette);
+            } else {
+                // CPU fallback, hands and thumbnails share this upload buffer. Keep its high-water
+                // mark so alternating small arms and large bodies never reallocates every frame.
+                if (bones.remaining() > uploadBytes) {
+                    int bytes = mode == BonePalette.UBO ? mode.maxBones * YsmModel.BONE_STRIDE : bones.remaining();
+                    glBindBuffer(mode.target, upload);
+                    glBufferData(mode.target, bytes, GL_STREAM_DRAW);
+                    if (glGetBufferParameteri(mode.target, GL_BUFFER_SIZE) != bytes)
+                        throw new IllegalStateException("Cannot allocate " + mode + " pose upload");
+                    uploadBytes = bytes;
+                }
+                glBindBufferBase(mode.target, 0, upload);
+                glBufferSubData(mode.target, 0, bones);
+            }
             mesh.bind();
             texture(0, d.baseTexture());
             texture(1, d.overlayTexture());
@@ -147,7 +163,7 @@ final class BonePipeline implements AutoCloseable {
         glDeleteTextures(accum);
         glDeleteTextures(reveal);
         glDeleteSamplers(sampler);
-        glDeleteBuffers(ubo);
+        glDeleteBuffers(upload);
         opaque.close();
         translucent.close();
         resolve.close();

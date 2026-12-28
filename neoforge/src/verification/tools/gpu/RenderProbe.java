@@ -12,16 +12,17 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL;
 
 import static org.lwjgl.glfw.GLFW.*;
-import static org.lwjgl.opengl.GL33C.*;
+import static org.lwjgl.opengl.GL43C.*;
 
 /** Independent driver smoke test. Compiles the production renderer with JOML and LWJGL. */
 public final class RenderProbe {
     private static final int SIZE = 32;
     private static final int CENTER = SIZE / 2;
-    private static final int BONE = 127;
+    private final BonePalette mode = BonePalette.current();
+    private final int boneIndex = mode == BonePalette.SSBO ? 572 : 127;
     private static final int WHITE = 0, CLEAR = 1, RED = 2, BLUE = 3, GREEN = 4;
     private static final float HALF = 128f / 255f;
-    private final ByteBuffer bones = BufferUtils.createByteBuffer(128 * 128);
+    private final ByteBuffer bones = BufferUtils.createByteBuffer((boneIndex + 1) * YsmModel.BONE_STRIDE);
 
     public static void main(String[] args) throws Exception {
         if (!glfwInit()) throw new IllegalStateException("GLFW init failed");
@@ -54,6 +55,7 @@ public final class RenderProbe {
     }
 
     private void run() {
+        System.out.printf("palette=%s testBone=%d%n", mode, boneIndex);
         int color = texture(GL_RGBA8, GL_RGBA);
         int depth = texture(GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT);
         int base = texture(GL_RGBA8, GL_RGBA,
@@ -70,14 +72,16 @@ public final class RenderProbe {
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
                 throw new IllegalStateException("Incomplete probe FBO");
-            // The pass must restore the host's sub-viewport, UBO range and sampler bindings.
+            // Test a nonzero range and an independent generic binding for either palette path.
             glViewport(1, 2, SIZE - 2, SIZE - 5);
             glBindVertexArray(vao);
-            int alignment = glGetInteger(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT);
-            glBindBuffer(GL_UNIFORM_BUFFER, hostBuffer);
-            glBufferData(GL_UNIFORM_BUFFER, alignment + 64L, GL_DYNAMIC_DRAW);
-            glBindBufferRange(GL_UNIFORM_BUFFER, 0, hostBuffer, alignment, 64L);
-            glBindBuffer(GL_UNIFORM_BUFFER, 0);
+            int alignment = glGetInteger(mode == BonePalette.SSBO
+                ? GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT : GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT);
+            int bufferTarget = mode.target;
+            glBindBuffer(bufferTarget, hostBuffer);
+            glBufferData(bufferTarget, alignment + 64L, GL_DYNAMIC_DRAW);
+            glBindBufferRange(bufferTarget, 0, hostBuffer, alignment, 64L);
+            glBindBuffer(bufferTarget, 0);
             glBindBuffer(GL_PIXEL_UNPACK_BUFFER, hostBuffer);
             glBindBuffer(GL_COPY_WRITE_BUFFER, hostBuffer);
             glBindSampler(1, hostSampler);
@@ -89,7 +93,7 @@ public final class RenderProbe {
             var inputs = new DrawInputs(new Matrix4f(), new Matrix4f(), new Matrix4f(), new Matrix3f(),
                 new Vector3f(0, 0, 1), new Vector3f(1, 0, 0), 0xffffffff, 0, 0,
                 new Vector4f(), 10, 20, 0, base, overlay, light, depth, SIZE, SIZE);
-            try (var pipeline = new BonePipeline()) {
+            try (var pipeline = new BonePipeline(mode)) {
                 checkError("pipeline init");
                 checkBones(pipeline, inputs);
                 checkTransparency(pipeline, inputs);
@@ -157,13 +161,13 @@ public final class RenderProbe {
     }
 
     private void bone(int abgr, float x, boolean visible) {
-        int offset = BONE * 128;
+        int offset = boneIndex * YsmModel.BONE_STRIDE;
         new Matrix4f().translation(x, 0, 0).get(offset, bones);
         new Matrix3f().get3x4(offset + 64, bones);
         bones.putInt(offset + 112, abgr).putInt(offset + 116, -1).putInt(offset + 120, visible ? 1 : 0);
     }
 
-    private static StaticMesh mesh(int solidFaces, int... texels) {
+    private StaticMesh mesh(int solidFaces, int... texels) {
         var vertices = BufferUtils.createByteBuffer(texels.length * 6 * 36);
         for (int i = 0; i < texels.length; i++) {
             int partition = i < solidFaces ? 0 : 2;
@@ -172,7 +176,7 @@ public final class RenderProbe {
                 vertices.putFloat((corner & 1) == 0 ? -0.25f : 0.25f);
                 vertices.putFloat((corner & 2) == 0 ? -0.25f : 0.25f).putFloat(z);
                 vertices.putFloat((texels[i] + 0.5f) / 5).putFloat(0.5f);
-                vertices.putFloat(0).putFloat(0).putFloat(1).putInt(partition << 16 | BONE);
+                vertices.putFloat(0).putFloat(0).putFloat(1).putInt(partition << 16 | boneIndex);
             }
         }
         int previousCopy = glGetInteger(GL_COPY_WRITE_BUFFER);
@@ -194,7 +198,7 @@ public final class RenderProbe {
         checkError("draw");
     }
 
-    private static int[] state() {
+    private int[] state() {
         int[] viewport = new int[4];
         glGetIntegerv(GL_VIEWPORT, viewport);
         int active = glGetInteger(GL_ACTIVE_TEXTURE);
@@ -213,6 +217,10 @@ public final class RenderProbe {
             glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING), glGetInteger(GL_READ_FRAMEBUFFER_BINDING),
             glGetInteger(GL_CURRENT_PROGRAM), glGetInteger(GL_VERTEX_ARRAY_BINDING), active,
             glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING),
+            mode == BonePalette.SSBO ? glGetInteger(GL_SHADER_STORAGE_BUFFER_BINDING) : 0,
+            mode == BonePalette.SSBO ? glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, 0) : 0,
+            mode == BonePalette.SSBO ? glGetIntegeri(GL_SHADER_STORAGE_BUFFER_START, 0) : 0,
+            mode == BonePalette.SSBO ? glGetIntegeri(GL_SHADER_STORAGE_BUFFER_SIZE, 0) : 0,
             glGetIntegeri(GL_UNIFORM_BUFFER_START, 0), glGetIntegeri(GL_UNIFORM_BUFFER_SIZE, 0),
             glGetInteger(GL_TEXTURE_BINDING_2D), glGetInteger(GL_UNIFORM_BUFFER_BINDING),
             glGetIntegeri(GL_UNIFORM_BUFFER_BINDING, 0), glGetInteger(GL_DEPTH_FUNC),

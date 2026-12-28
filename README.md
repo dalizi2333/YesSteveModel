@@ -1,6 +1,6 @@
 # Yes Steve Model
 
-本 Fork 的 [NeoForge 26.1.2 客户端实验](neoforge/README.md) 在独立目录构建，当前提供本地玩家模型的 GPU 顶点变换和半透明渲染。下方上游文档描述原有工程，功能范围与实验客户端不同。
+本 Fork 提供独立的 [Java 21 模型库](model/README.md) 和 [NeoForge 26.1.2 客户端实验](neoforge/README.md)。桌面应用可直接读取明文文件夹模型。客户端使用同一套模型代码，另接入 Flywheel-AIC 的骨骼计算、会话外观和模型预览。下方上游文档描述原有工程，功能范围与实验客户端不同。
 
 ## ⚠️ 警告
 

@@ -1,39 +1,137 @@
 # NeoForge 26.1.2 本地玩家渲染实验
 
-这个 Fork 在本目录单独构建客户端模组，读取上游 YSM 文件夹模型的几何和第一张基础色贴图。根目录继续构建原来的 1.20 工程。这里的客户端没有加载上游的 Java 和 native 运行时，模型格式仍可能随上游变化。
+这个 Fork 在本目录单独构建客户端模组，读取上游 YSM 文件夹模型的几何和第一张基础色贴图。[通用模型库](../model/README.md)的源码随此模组编译打包，无需另装模型 JAR。根目录继续构建原来的 1.20 工程。这里的客户端没有加载上游的 Java 和 native 运行时，模型格式仍可能随上游变化。
 
 ## 试用
 
-在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和适配该版本的 Flywheel 1.0.7。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
+在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ClientSkins`、`HandTarget`、`PreviewSurface` 和 `GpuPose` 的配套 Flywheel 1.0.7 开发构建。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
 
 1. 在实例内创建 UTF-8 文本文件 `config/yes_steve_model/active.txt`。填入一行 `@example` 可启用内置的 [CC0 Steve 示例](../src/main/resources/assets/ysm/builtin/misc/2_steve/ysm.json)。
 2. 试自己的模型时，将包含 `ysm.json` 的文件夹放到 `config/yes_steve_model/custom/`。例如文件位于 `custom/alex/ysm.json` 时，文本只填 `alex`。保留清单引用的相对路径。
-3. 进世界后用 F5 切换视角。修改配置或模型后用 F3 + T 重载。清空或删除选择文件再重载可恢复原版。
+3. 进世界后输入 `/ysm_skin alex` 即可试穿该文件夹的模型。输入 `/ysm_skin @example` 切到内置示例，单独输入 `/ysm_skin` 恢复原版。用 F5 查看不同视角。这些命令只影响本机玩家，未向服务器发送皮肤。
+4. 用 F3 + T 重读当前选择。命令成功后会在这次连接中覆盖 `active.txt`，不会写回文件。断线重新进入后按文件选择，没有文件或内容留空时使用原版。
 
-读取清单中的 `files.player.model.main`、可选的 `files.player.model.arm`、`files.player.texture[0]` 的路径或 `uv`，以及 `properties` 下的宽高缩放。支持首个 Bedrock 几何的立方体、盒式和逐面 UV。主模型和每条独立手臂各自最多 128 根骨骼。单份 JSON 上限 8 MiB，PNG 上限 32 MiB、每边最多 4096 像素。加载失败时保留原版，修好文件后可重载。
+### 会话外观与选择器
+
+安装本地模型后输入 `/ysm_skins`，可在 **Local** 与 **Session** 间切换。当前连接没有兼容的会话贴图时，右侧选项禁用。按钮只更改本地显示。关闭页面会释放卡片姿态与离屏目标。本地模型和会话外观复用同一网格及本地透明覆盖。入场、悬停、退出悬停和焦点过渡由每张卡片的独立时钟控制。目前使用内置演示动作，未加载上游 Molang 或模型自带的完整 preview 动画图。
+
+服务端可通过 Flywheel 的可选 `SkinUpdate` 发送 `ysm:avatar` 适配器、`ysm:active` 目标、递增版本号和与当前模型同尺寸的 RGB 外观，图标参数留空。单边最多 256 像素。收到有效新版本后自动选中会话外观。服务端不能藉此指定本地文件路径。撤销、换到其他模型或断线时释放覆盖。重载同一模型会重新核对尺寸并恢复当前选择。该实验协议尚未冻结，未实现其他玩家的授权分发。
+
+在已有 `marigold_chain` 开发样例的独立配置中，使用 `runProbe -PprobeSkin=marigold_chain -PprobeSession=true -PprobePose=compute`。内置服务器对测试资源做配色替换并下发，随后发送过期撤销。探针核对双卡片复用、重载和手臂绘制，成功标志为 `YSM_SESSION_PREVIEW_PASS` 和 `YSM_GPU_PROBE_PASS`。该测试夹具不随 JAR 分发。
+
+模组代码可在客户端主线程使用 `PlayerModels.requestSkin(name)` 请求替换，传空串恢复原版。可用 `skinStatus()` 查询最近的请求，用 `currentSkin()` 查询已安装的名字。后台一次准备一套几何与贴图，排队请求只保留最后一个。渲染线程在帧开始时一起提交全身、左右臂和纹理，再释放旧资源。准备期间和加载失败时仍显示上一次成功安装的模型。此路径会重新烘焙几何，透明像素覆盖范围变化时也能重建可见面。
+
+读取清单中的 `files.player.model.main`、可选的 `files.player.model.arm`、`files.player.texture[0]` 的路径或 `uv`，以及 `properties` 下的宽高缩放。支持首个 Bedrock 几何的立方体、盒式和逐面 UV。主模型和每条独立手臂分别使用 16 位骨骼索引，SSBO 模式最多各 65,536 根，UBO 模式最多各 128 根。单份 JSON 上限 8 MiB，PNG 上限 32 MiB、每边最多 4096 像素。修好文件后可重新发出换肤命令。
 
 ## 渲染范围
 
 - 第三人称只替换本地玩家站立和潜行时的身体。头部、步态和潜行由基础姿态驱动，手臂可读取宿主装备层使用的旋转。手持物、装备和名牌继续由原版绘制，非标准比例的模型可能与装备错位。
 - 第一人称按 `LeftArm` 和 `RightArm` 子树分别替换宿主请求绘制的手臂。缺少对应子树时保留该侧原版手臂。手持物沿用原版的显示规则。
-- 加载时烘焙带骨骼索引的静态顶点，使用 Flywheel 的缓冲区和目标绑定。每帧 CPU 计算骨骼矩阵，GLSL 顶点着色器变换位置和法线。每根骨骼上传 128 字节。这里使用独立的绘制通道，未接入 Flywheel 的通用资产会话和实例批处理。
+- 加载时烘焙带骨骼索引的静态顶点，使用 Flywheel 的缓冲区和目标绑定。第三人称优先用 Flywheel 的 `GpuPose` 计算骨骼层级和法线矩阵，由顶点着色器变换位置和法线。CPU 仍负责读取宿主动作和生成每根骨骼的局部旋转。第一人称沿用加载时生成的手臂静态姿态。渲染器接入了 Flywheel 的手部目标和会话贴图。绘制通道仍独立，未合并不同玩家的 draw。
 - 完全透明的像素被丢弃，不透明像素写入深度。半透明像素在单次模型绘制内使用加权混合顺序无关透明（WBOIT），与主目标共享深度。它近似合成同一模型内重叠的半透明面，无法统一排序水面、粒子和其他实体。
 - 需要 OpenGL 3.3 和独立混合能力（OpenGL 4.0 或 `ARB_draw_buffers_blend`）。检测到外部光影包、目标不兼容或硬件能力不足时保留原版。
-- 尚未迁入 YSM 动画控制器、Molang、物理、换装界面、联机同步、远端玩家、容器和加密模型。当前只采样基础色与 alpha，未接入 PBR 通道。
+- 尚未迁入 YSM 动画控制器、Molang、上游完整物理、换装界面、联机同步、远端玩家、容器和加密模型。当前只采样基础色与 alpha，未接入 PBR 通道。
+
+## 跟随上游的边界
+
+26.1.2 的本地全身绘制和装饰骨链在 Java 与 Flywheel 中执行。该子工程不调用 `com.elfmcys.ysm.natives.render`。上游 Forge 工程、Native 库和动画管理、存储、编解码、旧格式转换等实现均保持原样。构建检查只限制渲染与物理包，允许今后接回其他官方模块。
+
+### 读取上游姿态
+
+`PlayerModels.setPoseSource(source)` 接受一个同步回调，每帧第一次绘制全身时执行一次。默认填好宿主动作。传 `null` 恢复内置动作。断线时注销。调用方可在获得上游姿态读权限的时间内提交与 `AnimatedGeoModel.getBoneAttributes()` 布局一致的数组，每骨骼 14 个数，按烘焙顺序或先按名字映射。不要把共享回调对象或其数组留到下一帧。
+
+```java
+// Register once per session on the client thread. Resolve the source names in getSortedBones() order.
+final class PoseInput implements PlayerModels.PoseSource {
+    private BoneAttributes.Binding order;
+    private final String[] names;
+    private final java.util.function.Supplier<float[]> evaluated;
+
+    PoseInput(String[] names, java.util.function.Supplier<float[]> evaluated) {
+        this.names = names;
+        this.evaluated = evaluated;
+    }
+
+    public void evaluate(BoneAttributes pose) {
+        if (order == null || !order.matches(pose)) order = pose.bind(names);
+        pose.copyFrom(evaluated.get(), order);
+    }
+}
+```
+
+模型替换或资源重载会使旧映射失效。上游骨序变化时调用方也需重建输入对象。回调抛出异常时当前安装会停用该输入，沿用宿主动作。该入口只接收已求值的姿态，尚未集成上游控制器或 Molang。内置挂点顺序取自 `PlayerLocator`，名字末尾允许数字。骨骼位移单位为模型像素，换算到模型空间为 `(-x, y, z) / 16`。旋转单位为弧度。缩放支持非均匀和负值。自身隐藏与子树隐藏各自独立，两者都打开时重置该分支的物理历史。
+
+本帧全身提交完成后，客户端线程可调用 `PlayerModels.copyBonePose(name, target, atPivot)` 或 `copyLocator(id, occurrence, target)`，将模型空间矩阵写入自己的 JOML `Matrix4f`。后者定位到骨骼枢轴，同一 ID 按烘焙顺序从 0 数起。无本帧姿态、骨骼隐藏或结果不可用时返回 `false`，不写入目标。刚性挂点只在查询时合成祖先链。使用计算着色器时，若要查询物理骨或其后代，先调用 `setPhysicsPoseQueries(true)`。开启会重置模拟并从同一初态在 Java 侧维护弹簧及其祖先。默认关闭，无需为每帧读取 GPU 缓冲而等待。CPU 回退已有完整姿态。
+
+## 骨骼计算和局部弹簧
+
+默认使用 `auto`。OpenGL 4.3 或支持计算着色器、SSBO、420pack、显式 uniform 位置和图像读写屏障的 3.3 驱动可启用计算路径。每帧每根骨骼写入 48 字节局部数据，接入外部姿态时改用 64 字节并支持缩放和子树显隐，GPU 按骨骼层级合成，输出的缓冲直接绑定给绘制通道。正常客户端不读回矩阵。低版本驱动缺少扩展、旧版 Flywheel 缺少后端或计算程序初始化失败时，由 Java 求解骨骼和弹簧，再上传每骨骼 128 字节的矩阵与属性。可用 JVM 参数 `-Dysm.gpu.pose=cpu` 强制使用此路径。控制台的 `YSM pose backend` 给出实际选择。
+
+### 骨骼缓冲对照测试
+
+配套 Flywheel-AIC 版本需提供 `GpuPose.storage`。默认用 SSBO，计算输出按实际骨骼数分配并直接供顶点着色器读取。支持 OpenGL 4.3 或带顶点 SSBO 和 420pack 的 3.3 驱动。第一人称手臂和 CPU 回退共用按需扩容的上传缓冲。计算和绘制的后端独立选择，可在日志 `YSM pose backend` 查看两者。
+
+显式指定 `-Dysm.gpu.palette=ubo` 可启用兼容路径。顶点 SSBO 不可用或 SSBO 着色器初始化失败时，也会回退到 UBO。任何一份骨架超过当前上限时，换模请求失败，保留原皮肤。
+
+在本目录执行 `.\gradlew.bat runProbe -PprobeSkin=marigold -PprobePose=compute -PprobePalette=ssbo -PprobeTiming=true`，需预先把测试角色放在 run/probe/config/yes_steve_model/custom/marigold，并让 active.txt 指向另一个有效模型。对照组改用 `-PprobePalette=ubo`。每视角先检查 60 帧，随后计时 300 帧并丢弃前 60 帧。计时阶段关闭同步读回和探针的 CPU 对照。YSM_TIMING 输出每轮中位数和 P95，单位为纳秒。gpuNs 覆盖当前角色通道，submitNs 为主线程提交用时，frameNs 为连续两次该通道结束时的墙钟间隔。不同计时范围会重叠。
+
+`src/verification/tools/gpu/run.ps1 -Palette ssbo` 额外验证透明混合、深度与 SSBO 绑定恢复。默认测试 SSBO 第 573 根骨骼，`-Palette ubo` 测试 UBO 第 128 根骨骼。
+
+开发客户端可通过 `-PprobeLegacy=<本机文件>` 在 marigold 宿主上验证封装旧模型的第三人称渲染。需配套 Flywheel 工程 `standalone/legacy-probe/run.ps1 -CompileOnly` 准备官方导入器，并按该目录 README 设置 `YSM_PROBE_CP`、`YSM_PROBE_DLL`。用 `-PprobeHide=<逗号分隔的骨骼名>` 选择预览外观。探针检查存储缓冲的大小、矩阵、显隐和通过深度测试的采样数。首帧数值姿态不包含完整控制器，手臂仍沿用宿主。发布包排除探针和旧运行库。
+
+### 官方骨链配置的子集
+
+优先读取清单中 `files.player.physics` 指向的相对路径。支持[上游物理配置](../docs/snapshot-release-notes/physics-guide.md)的无碰撞直链、常量及按深度插值的参数。以下是 Mare-io 的三节尾巴。
+
+```json
+{
+  "chains": [{
+    "root_bone": "Tail", "radius": [0.04, 0.02],
+    "endpoint_offset": [-0.004375, -0.32, 0.10375],
+    "pull": [0.472, 0.285], "spring": [0.49, 0.53],
+    "gravity": [0.12, 0.25], "limit_angle": [12, 25],
+    "limit_pose": "ANIMATION", "target_pose": "ANIMATION",
+    "self_collision": false, "inter_chain_collision": false, "collide_with_body": false
+  }]
+}
+```
+
+- 链根必须有动画父骨，支持 `root_bones` 和 `ignore_bones`。中间段使用子骨枢轴，末端使用以米为单位的局部向量或 `"auto"`。自动估算使用叶骨可见顶点的重心，可能与上游按方块计算的结果有差异。
+- 用单位质量阻尼弹簧近似回正和余摆，按当前动画姿态限位。省略姿态设置时假设装饰骨没有独立关键帧。动画骨请显式选 `ANIMATION`。支持的锥半角为 0 至 80 度，0 表示保持动画方向。重力仅沿负 Y。半径仅校验，不产生接触力。
+- 暂不支持刚体碰撞、复杂关节、链间拉结、分叉、静止姿态限位或 Molang 表达式。遇到不支持的配置时拒绝换肤并保留原模型。当前求解结果与 Jolt 没有逐帧等价保证。
+
+### 旧实验配置
+
+没有声明 `files.player.physics` 时，可在自定义模型的 `ysm.json` 旁放置可选的 `flywheel.physics.json`（最多 64 KiB）。这是本实验自己的配置，示例中的骨骼名和末端坐标取自 Mare-io 测试模型。
+
+```json
+{
+  "version": 1,
+  "springs": [
+    {"bone":"Tail", "tip":[-0.55,11.2,4.88], "limit":12, "stiffness":220, "drag":25, "gravity":1.2}
+  ]
+}
+```
+
+- `bone` 是区分大小写的唯一骨骼名。每节独立配置，父子关系取自主模型。用子骨骼的枢轴作为上节 `tip` 即可连成链。末端为静止时 Bedrock 模型的绝对坐标，单位与 pivot 相同，每格 16 单位。末端不能和本节枢轴重合。
+- `limit` 为偏离初始方向的最大半角（0.01 至 80 度）。`stiffness` 为回复系数（0 至 10000 s⁻²），`drag` 为阻尼系数（0 至 1000 s⁻¹），`gravity` 为向下加速度（0 至 1000 格/s²）。配置无效时拒绝换肤。
+- 当前求解器保留末端位置和速度，按游戏时间、角色平移、转身和父级姿态更新。暂停时冻结，重新加载、长时间未绘制或瞬移后重置。仅做定长与锥角约束，不处理碰撞、关节扭转或服务端物理。该适配器只提交本地玩家。Flywheel 的 `solveBatch` 可合并同一骨架的多个角色，本模块尚未接入远端玩家。
 
 ## 构建和验证
 
-从仓库根目录进入本目录运行。默认从同级的 `Flywheel-gpu-item-vertices/neoforge/build/libs/` 读取 `flywheel-neoforge-1.0.7-mc26.1.jar`，也可以给每条命令传入 `-PflywheelJar` 指向自己的构建。
+从仓库根目录进入本目录运行。默认从同级的 `Flywheel-gpu-item-vertices/neoforge/build/libs/` 读取 `flywheel-neoforge-1.0.7-mc26.1.jar`，也可以给每条命令传入 `-PflywheelJar` 指向自己的构建。编译需要带 `dev.engine_room.flywheel.backend.pose.GpuPose` 和 `assets/flywheel/pose/solve.comp` 的 Flywheel 实验构建。
 
 ```powershell
 Set-Location neoforge
-$flywheel = 'C:/mods/flywheel-neoforge-1.0.7-mc26.1.jar'
+$flywheel = (Resolve-Path '../../Flywheel-gpu-item-vertices/neoforge/build/libs/flywheel-neoforge-1.0.7-mc26.1.jar').Path
 .\gradlew.bat build "-PflywheelJar=$flywheel"
 .\gradlew.bat runClient "-PflywheelJar=$flywheel"
 .\gradlew.bat runProbe "-PflywheelJar=$flywheel"
 ```
 
-- `build` 执行几何与姿态测试并输出 `build/libs/` 下的模组。JAR 只带示例的清单、主模型、手臂和基础色，以及代码许可和声明。自动创建世界的测试代码不随 JAR 分发。
+- `build` 对照上游代码检查骨骼字段和挂点顺序，扫描产物对旧渲染包的引用，执行几何、姿态和物理测试并输出 `build/libs/` 下的模组。JAR 只带示例的清单、主模型、手臂和基础色，以及代码许可和声明。自动创建世界的测试代码不随 JAR 分发。
 - `runClient` 使用 `run/client`。默认没有模型选择文件。
 - `runProbe` 使用独立目录 `run/probe`，缺少选择文件时填入 `@example`。它新建随机命名的平坦世界，检查第三人称全身绘制，重载资源后检查第一人称空右手。每个视角连续检查 60 帧绘制提交、手中物品和 GL 错误，保存两张 PNG，成功后输出 `YSM_GPU_PROBE_PASS` 并退出。检查截图时应看到第三人称副手的雕刻南瓜和第一人称副手的灯笼。测试会保留世界与截图，未做帧时间基准。
+- 可选的 `runProbe -PprobeSkin=alex` 会先故意请求一个不存在的目录，检查失败时逐帧保留旧模型，再用客户端命令替换另一个排队请求。目标文件夹须位于测试实例的 `custom/`，与初始皮肤不同，且包含右臂。此模式下第三人称空手拍正面和背面，重载后拍第一人称。控制台应有预期的目录缺失错误、`YSM_SKIN_SWITCH_PASS` 和 `YSM_GPU_PROBE_PASS`。
+- 加 `-PprobePose=compute` 强制验收 GPU 路径，发生回退即失败。加 `-PprobePose=cpu` 验收 CPU 路径。测试端逐帧读回 GPU 骨骼矩阵缓冲，检查刚性矩阵和尾端枢轴坐标与 Java 参考值的最大绝对误差不超过 0.0001，带物理历史的矩阵元素误差不超过 0.0005，并核对每根骨骼的附加属性。`runProbe -PprobeSkin=marigold_spring -PprobePose=compute` 还会给玩家一次横向速度，检查实际位移、三节尾巴与刚性姿态的偏移，输出 `YSM_MOTION_PASS`。使用 `-PprobeSkin=marigold_chain` 可测上述清单模式，额外注入非均匀缩放并核对尾端挂点与头部默认挂点。查找 `YSM_POSE_PASS` 查看各视角的结果。
 - Windows x64 上可运行 [独立像素测试](src/verification/tools/gpu/run.ps1)，用 `-FlywheelRoot` 指向已构建的 Flywheel 26.1.2 源码树，分别传 `-Context 33` 和 `-Context 41`。测试用隐藏的 OpenGL 窗口检查骨骼变换、透明度分组、半透明顺序、深度遮挡、绑定恢复和缓冲区释放。

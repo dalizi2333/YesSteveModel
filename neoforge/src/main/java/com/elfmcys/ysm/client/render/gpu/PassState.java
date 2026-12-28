@@ -4,17 +4,16 @@ import org.lwjgl.opengl.GL;
 import org.lwjgl.system.MemoryStack;
 
 import static org.lwjgl.opengl.ARBDrawBuffersBlend.*;
-import static org.lwjgl.opengl.GL40C.*;
+import static org.lwjgl.opengl.GL43C.*;
 
 /** Saves the GL slots touched by a synchronous pass. Restores the actual state behind Blaze3D's cached bindings. */
 final class PassState implements AutoCloseable {
     private final int program = glGetInteger(GL_CURRENT_PROGRAM);
     private final int vao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
     private final int active = glGetInteger(GL_ACTIVE_TEXTURE);
-    private final int uniform = glGetInteger(GL_UNIFORM_BUFFER_BINDING);
-    private final int palette = glGetIntegeri(GL_UNIFORM_BUFFER_BINDING, 0);
-    private final long start = glGetInteger64i(GL_UNIFORM_BUFFER_START, 0);
-    private final long size = glGetInteger64i(GL_UNIFORM_BUFFER_SIZE, 0);
+    private final BonePalette mode;
+    private final int buffer, palette;
+    private final long start, size;
     private final int unpack = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
     final int target = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
     private final boolean depth = glIsEnabled(GL_DEPTH_TEST);
@@ -26,7 +25,12 @@ final class PassState implements AutoCloseable {
     private final Blend[] blend = {new Blend(0), new Blend(1)};
     private final int[] viewport = new int[4];
 
-    PassState() {
+    PassState(BonePalette mode) {
+        this.mode = mode;
+        buffer = glGetInteger(mode.binding);
+        palette = glGetIntegeri(mode.binding, 0);
+        start = glGetInteger64i(mode.start, 0);
+        size = glGetInteger64i(mode.size, 0);
         glGetIntegerv(GL_VIEWPORT, viewport);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
         for (int i = 0; i < textures.length; i++) {
@@ -48,10 +52,10 @@ final class PassState implements AutoCloseable {
         glBindVertexArray(vao);
         glUseProgram(program);
         if (palette != 0 && size > 0)
-            glBindBufferRange(GL_UNIFORM_BUFFER, 0, palette, start, size);
+            glBindBufferRange(mode.target, 0, palette, start, size);
         else
-            glBindBufferBase(GL_UNIFORM_BUFFER, 0, palette);
-        glBindBuffer(GL_UNIFORM_BUFFER, uniform);
+            glBindBufferBase(mode.target, 0, palette);
+        glBindBuffer(mode.target, buffer);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack);
         for (int i = 0; i < textures.length; i++) {
             glActiveTexture(GL_TEXTURE0 + i);

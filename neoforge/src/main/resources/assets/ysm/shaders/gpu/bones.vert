@@ -11,9 +11,15 @@ struct Bone {
     mat3 normal;
     uvec4 info;
 };
+#ifdef STORAGE
+layout(std140, binding = 0) readonly buffer Bones {
+    Bone bones[];
+};
+#else
 layout(std140) uniform Bones {
     Bone bones[128];
 };
+#endif
 
 uniform mat4 ModelView;
 uniform mat4 Projection;

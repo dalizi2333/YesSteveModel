@@ -1,15 +1,12 @@
 package com.elfmcys.ysm.client.render.gpu;
 
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParseException;
-import com.google.gson.JsonParser;
+import com.elfmcys.ysm.model.BedrockGeometry;
 import java.io.Reader;
 import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.IntBinaryOperator;
@@ -23,9 +20,9 @@ import org.joml.Vector3f;
  * uses the feet as its origin. First-person subtrees use the selected shoulder as their origin.
  */
 final class YsmModel implements AutoCloseable {
-    static final int MAX_BONES = 128;
+    static final int MAX_BONES = BedrockGeometry.MAX_BONES;
     static final int BONE_STRIDE = 128;
-    static final int VERTEX_STRIDE = 36;
+    static final int VERTEX_STRIDE = BedrockGeometry.VERTEX_STRIDE;
     private static final float CROUCH = 0.5f;
     private static final float KNEE = 0.4f;
     private final Arena storage;
@@ -36,7 +33,7 @@ final class YsmModel implements AutoCloseable {
     private final Matrix3f normal = new Matrix3f();
     private final float hipHeight;
 
-    private YsmModel(Bone[] bones, BedrockMesh mesh, Arena storage) {
+    private YsmModel(Bone[] bones, BedrockGeometry mesh, Arena storage) {
         this.bones = bones;
         this.storage = storage;
         solidCount = mesh.solidCount();
@@ -68,88 +65,20 @@ final class YsmModel implements AutoCloseable {
 
     private static YsmModel read(Reader geometry, int imageWidth, int imageHeight, IntBinaryOperator alphaAt,
         String armRoot) {
-        JsonObject root;
-        try {
-            root = JsonParser.parseReader(geometry).getAsJsonObject();
-        } catch (JsonParseException | IllegalStateException failure) {
-            throw new IllegalArgumentException("Invalid Bedrock geometry", failure);
+        var mesh = BedrockGeometry.read(geometry, imageWidth, imageHeight, alphaAt, armRoot);
+        if (mesh == null) return null;
+        var ordered = new Bone[mesh.nodes().size()];
+        for (var node : mesh.nodes()) {
+            var parent = node.parent() < 0 ? null : ordered[node.parent()];
+            ordered[node.index()] = new Bone(node.index(), parent, node.name(), node);
         }
-        var entries = root.getAsJsonArray("minecraft:geometry");
-        if (entries == null || entries.isEmpty() || !entries.get(0).isJsonObject())
-            throw new IllegalArgumentException("Missing minecraft:geometry");
-        var source = entries.get(0).getAsJsonObject();
-        var groups = source.getAsJsonArray("bones");
-        if (groups == null || (armRoot == null && (groups.isEmpty() || groups.size() > MAX_BONES)))
-            throw new IllegalArgumentException("Expected 1 to " + MAX_BONES + " bones");
-        var byName = new LinkedHashMap<String, JsonObject>();
-        for (var group : groups) {
-            if (!group.isJsonObject() || !group.getAsJsonObject().has("name"))
-                throw new IllegalArgumentException("Missing bone name");
-            var bone = group.getAsJsonObject();
-            var name = bone.get("name").getAsString();
-            if (name.isBlank() || byName.putIfAbsent(name, bone) != null)
-                throw new IllegalArgumentException("Invalid or duplicate bone: " + name);
-        }
-        if (armRoot != null) {
-            if (!byName.containsKey(armRoot))
-                return null;
-            byName = subtree(byName, armRoot);
-        }
-        // Resolve parents before children, including files whose declaration order differs from traversal order.
-        var mesh = new BedrockMesh(source.getAsJsonObject("description"), imageWidth, imageHeight, alphaAt);
-        var ordered = new ArrayList<Bone>();
-        var resolved = new LinkedHashMap<String, Bone>();
-        while (!byName.isEmpty()) {
-            int before = byName.size();
-            var entriesLeft = byName.entrySet().iterator();
-            while (entriesLeft.hasNext()) {
-                var entry = entriesLeft.next();
-                var json = entry.getValue();
-                var parentName = !entry.getKey().equals(armRoot) && json.has("parent")
-                    ? json.get("parent").getAsString() : "";
-                var parent = resolved.get(parentName);
-                if (!parentName.isEmpty() && parent == null)
-                    continue;
-                var bone = new Bone(parent, entry.getKey(), json);
-                mesh.addBone(json, ordered.size());
-                resolved.put(entry.getKey(), bone);
-                ordered.add(bone);
-                entriesLeft.remove();
-            }
-            if (before == byName.size())
-                throw new IllegalArgumentException("Missing or cyclic parent for " + byName.keySet().iterator().next());
-        }
-        if (mesh.solidCount() + mesh.translucentCount() == 0)
-            throw new IllegalArgumentException("Model contains no visible geometry");
         var storage = Arena.ofShared();
         try {
-            return new YsmModel(ordered.toArray(Bone[]::new), mesh, storage);
+            return new YsmModel(ordered, mesh, storage);
         } catch (RuntimeException | Error failure) {
             storage.close();
             throw failure;
         }
-    }
-
-    /** Reindex only the requested branch. A large unselected sibling must not consume palette slots. */
-    private static LinkedHashMap<String, JsonObject> subtree(LinkedHashMap<String, JsonObject> source, String root) {
-        var children = new HashMap<String, List<String>>();
-        source.forEach((name, bone) -> {
-            if (bone.has("parent"))
-                children.computeIfAbsent(bone.get("parent").getAsString(), ignored -> new ArrayList<>()).add(name);
-        });
-        var branch = new LinkedHashMap<String, JsonObject>();
-        var queue = new ArrayList<String>();
-        queue.add(root);
-        for (int i = 0; i < queue.size(); i++) {
-            var name = queue.get(i);
-            if (branch.put(name, source.get(name)) != null)
-                throw new IllegalArgumentException("Cyclic arm hierarchy: " + root);
-            var next = children.getOrDefault(name, List.of());
-            if (next.size() > MAX_BONES - queue.size())
-                throw new IllegalArgumentException("Too many bones in " + root);
-            queue.addAll(next);
-        }
-        return branch;
     }
 
     /** Borrowed through upload. Do not close the model concurrently with a buffer read. */
@@ -167,6 +96,28 @@ final class YsmModel implements AutoCloseable {
 
     int boneCount() {
         return bones.length;
+    }
+
+    String boneName(int i) {
+        return bones[i].name;
+    }
+
+    PoseRig rig(JsonObject physics) {
+        return rig(physics, false);
+    }
+
+    PoseRig rig(JsonObject physics, boolean fromManifest) {
+        var data = ByteBuffer.allocateDirect(bones.length * PoseRig.STRIDE).order(ByteOrder.nativeOrder());
+        var indices = new HashMap<String, Integer>();
+        for (var bone : bones) {
+            int base = bone.index * PoseRig.STRIDE;
+            indices.put(bone.name, bone.index);
+            bone.pivot.get(base, data);
+            data.putInt(base + 12, bone.parent == null ? -1 : bone.parent.index);
+            data.putInt(base + 44, bone.depth);
+        }
+        return fromManifest ? PhysicsChains.compile(data, indices, physics, vertices())
+            : PoseRig.build(data, indices, physics);
     }
 
     /** Shoulder in authored model space, in blocks, before armPose recenters the selected subtree. */
@@ -192,34 +143,31 @@ final class YsmModel implements AutoCloseable {
 
     void pose(ByteBuffer out, float headYaw, float headPitch, float walkPhase, float walkSpeed, boolean crouch,
         Vector3f leftArm, Vector3f rightArm) {
-        writePose(out, headYaw, headPitch, walkPhase, walkSpeed, crouch, false, leftArm, rightArm);
+        writePose(out, headYaw, headPitch, walkPhase, walkSpeed, crouch, false, leftArm, rightArm, false);
+    }
+
+    /** Reuse host angles but leave hierarchy composition and normal matrices to Flywheel. */
+    void locals(ByteBuffer out, float headYaw, float headPitch, float walkPhase, float walkSpeed, boolean crouch,
+        Vector3f leftArm, Vector3f rightArm) {
+        writePose(out, headYaw, headPitch, walkPhase, walkSpeed, crouch, false, leftArm, rightArm, true);
     }
 
     /** Preserves the arm's authored rest rotations. The host applies its current first-person hand transform. */
     void armPose(ByteBuffer dst) {
-        writePose(dst, 0, 0, 0, 0, false, true, null, null);
+        writePose(dst, 0, 0, 0, 0, false, true, null, null, false);
     }
 
     private void writePose(ByteBuffer out, float headYaw, float headPitch, float walkPhase, float walkSpeed,
-        boolean crouch, boolean arm, Vector3f leftArm, Vector3f rightArm) {
+        boolean crouch, boolean arm, Vector3f leftArm, Vector3f rightArm, boolean locals) {
+        int stride = locals ? PoseRig.STRIDE : BONE_STRIDE;
         if (!out.isDirect() || out.isReadOnly() || out.order() != ByteOrder.nativeOrder()
-            || out.limit() < bones.length * BONE_STRIDE)
+            || out.limit() < bones.length * stride)
             throw new IllegalArgumentException("Invalid bone palette buffer");
         float swing = (float)Math.cos(walkPhase * 0.6662f) * walkSpeed;
         float lean = crouch ? CROUCH : 0;
         float leg = crouch ? KNEE : 0;
         for (int i = 0; i < bones.length; i++) {
             var bone = bones[i];
-            var matrix = bone.matrix;
-            if (bone.parent == null) {
-                matrix.identity();
-                if (arm)
-                    matrix.translate(-bone.pivot.x, -bone.pivot.y, -bone.pivot.z);
-                else if (crouch)
-                    matrix.translate(0, hipHeight * ((float)Math.cos(leg) - 1), hipHeight * (float)Math.sin(leg));
-            } else {
-                matrix.set(bone.parent.matrix);
-            }
             float rx = bone.rotation.x;
             float ry = bone.rotation.y;
             float rz = bone.rotation.z;
@@ -247,15 +195,28 @@ final class YsmModel implements AutoCloseable {
                 case FIXED -> {}
             }
             var pivot = bone.pivot;
-            matrix.translate(pivot).rotateZYX(rz, ry, rx).translate(-pivot.x, -pivot.y, -pivot.z);
-            int base = i * BONE_STRIDE;
-            matrix.get(base, out);
-            // Bone transforms are rigid. The inverse transpose equals the rotation part.
-            normal.set(matrix).get3x4(base + 64, out);
-            out.putInt(base + 112, -1);
-            out.putInt(base + 116, bone.light);
-            out.putInt(base + 120, 1);
-            out.putInt(base + 124, 0);
+            int base = i * stride;
+            boolean lower = bone.parent == null && crouch;
+            float dy = lower ? hipHeight * ((float)Math.cos(leg) - 1) : 0;
+            float dz = lower ? hipHeight * (float)Math.sin(leg) : 0;
+            if (locals) {
+                out.putFloat(base, rx).putFloat(base + 4, ry).putFloat(base + 8, rz);
+                out.putFloat(base + 16, 0).putFloat(base + 20, dy).putFloat(base + 24, dz);
+            } else {
+                var matrix = bone.matrix;
+                if (bone.parent != null) matrix.set(bone.parent.matrix);
+                else if (arm) matrix.translation(-pivot.x, -pivot.y, -pivot.z);
+                else matrix.translation(0, dy, dz);
+                matrix.translate(pivot).rotateZYX(rz, ry, rx).translate(-pivot.x, -pivot.y, -pivot.z);
+                matrix.get(base, out);
+                // Bone transforms are rigid. The inverse transpose equals the rotation part.
+                normal.set(matrix).get3x4(base + 64, out);
+            }
+            int info = base + stride - 16;
+            out.putInt(info, -1);
+            out.putInt(info + 4, bone.light);
+            out.putInt(info + 8, 1);
+            out.putInt(info + 12, bone.locator);
         }
     }
 
@@ -264,7 +225,7 @@ final class YsmModel implements AutoCloseable {
         discardVertices();
     }
 
-    /** The CPU pose only needs the skeleton once StaticMesh owns the vertices. */
+    /** Pose generation only needs the skeleton once StaticMesh owns the vertices. */
     void discardVertices() {
         if (storage.scope().isAlive())
             storage.close();
@@ -274,19 +235,38 @@ final class YsmModel implements AutoCloseable {
         HEAD, TORSO, RIGHT_ARM, LEFT_ARM, RIGHT_LEG, LEFT_LEG, FIXED
     }
 
+    // Same declaration order as PlayerLocator. UpstreamLayoutTest checks this on upstream updates.
+    private static final List<String> LOCATORS = List.of("Head", "LeftHandLocator", "RightHandLocator",
+        "BackpackLocator", "ElytraLocator", "PistolLocator", "RifleLocator", "LeftWaistLocator",
+        "RightWaistLocator", "LeftShoulderLocator", "RightShoulderLocator", "BladeLocator", "SheathLocator");
+
+    static int locatorId(String name) {
+        int end = name.length();
+        while (end > 0 && Character.isDigit(name.charAt(end - 1))) end--;
+        return 1 + LOCATORS.indexOf(name.substring(0, end));
+    }
+
     private static final class Bone {
         final Matrix4f matrix = new Matrix4f();
+        final int index;
+        final int depth;
+        final String name;
         final Bone parent;
         final Vector3f pivot;
         final Vector3f rotation;
         final Joint joint;
         final boolean underTorso;
         final int light;
+        final int locator;
 
-        Bone(Bone parent, String name, JsonObject json) {
+        Bone(int index, Bone parent, String name, BedrockGeometry.Node node) {
+            this.index = index;
+            this.depth = parent == null ? 0 : parent.depth + 1;
+            this.name = name;
+            locator = locatorId(name);
             this.parent = parent;
-            pivot = BedrockMesh.pivot(json);
-            rotation = BedrockMesh.rotation(json);
+            pivot = new Vector3f(node.pivot());
+            rotation = new Vector3f(node.rotation());
             light = name.startsWith("ysmGlow") ? 0x00f000f0 : -1;
             underTorso = parent != null && (parent.joint == Joint.TORSO || parent.underTorso);
             joint = switch (name.toLowerCase(Locale.ROOT).replace("_", "")) {

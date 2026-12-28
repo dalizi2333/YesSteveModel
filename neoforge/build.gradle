@@ -28,6 +28,7 @@ tasks.named('compileJava') {
 }
 
 // Compile the dev client alongside the mod for runProbe, but never distribute the world creation harness.
+sourceSets.main.java.srcDir '../model/src/main/java'
 sourceSets.main.java.srcDir 'src/probe/java'
 tasks.named('jar') {
     exclude 'com/elfmcys/ysm/client/render/gpu/ClientProbe*.class'
@@ -50,6 +51,20 @@ neoForge {
             client()
             gameDirectory = file('run/probe')
             systemProperty 'ysm.gpu.probe', 'true'
+            systemProperty 'ysm.gpu.palette', providers.gradleProperty('probePalette').getOrElse('ssbo')
+            systemProperty 'ysm.gpu.timing', providers.gradleProperty('probeTiming').getOrElse('false')
+            systemProperty 'ysm.gpu.session', providers.gradleProperty('probeSession').getOrElse('false')
+            systemProperty 'ysm.gpu.pose', providers.gradleProperty('probePose').getOrElse('auto')
+            systemProperty 'ysm.gpu.probeSkin', providers.gradleProperty('probeSkin').getOrElse('')
+            if (providers.gradleProperty('probeLegacy').isPresent()) {
+                systemProperty 'ysm.probe.model', file(providers.gradleProperty('probeLegacy').get()).absolutePath
+                systemProperty 'ysm.probe.classpath', providers.environmentVariable('YSM_PROBE_CP').get()
+                systemProperty 'ysm.probe.dll', providers.environmentVariable('YSM_PROBE_DLL').get()
+                systemProperty 'aic.probe.hide', providers.gradleProperty('probeHide').getOrElse('')
+            }
+            if (providers.gradleProperty('probeSkin').isPresent()) {
+                programArguments.addAll('--width', '1280', '--height', '800')
+            }
         }
     }
 }
@@ -108,8 +123,32 @@ tasks.named('processResources') {
     }
 }
 
+def upstream = file('../src/main/java/com/elfmcys/ysm')
 tasks.named('test') {
+    inputs.files(['geckolib3/model/AnimatedGeoModel.java', 'geckolib3/model/AnimatedGeoBone.java',
+            'client/model/locator/PlayerLocator.java'].collect { new File(upstream, it) })
+    systemProperty 'ysm.upstream', upstream.absolutePath
     useJUnitPlatform()
     inputs.dir builtin
     systemProperty 'ysm.builtin', builtin.absolutePath
 }
+
+// Only gfx and physics belong to this fork. Other upstream native packages may remain in use.
+def checkRenderBoundary = tasks.register('checkRenderBoundary') {
+    dependsOn tasks.named('jar')
+    def artifact = tasks.named('jar').flatMap { it.archiveFile }
+    inputs.file(artifact)
+    doLast {
+        new java.util.zip.ZipFile(artifact.get().asFile).withCloseable { archive ->
+            archive.entries().each { entry ->
+                if (entry.name.endsWith('.class')) {
+                    def code = new String(archive.getInputStream(entry).bytes, 'ISO-8859-1')
+                    if (code.contains('com/elfmcys/ysm/natives/render/') || code.contains('com.elfmcys.ysm.natives.render.')) {
+                        throw new GradleException("Upstream native render or physics reference in ${entry.name}")
+                    }
+                }
+            }
+        }
+    }
+}
+tasks.named('check') { dependsOn checkRenderBoundary }

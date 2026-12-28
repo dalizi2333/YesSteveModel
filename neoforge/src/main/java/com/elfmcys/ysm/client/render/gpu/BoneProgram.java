@@ -13,11 +13,11 @@ final class BoneProgram implements AutoCloseable {
     private final int modelView, projection, pose, normal, light0, light1, tint, light, overlay;
     private final int fogColor, fogStart, fogEnd, fogShape;
 
-    BoneProgram(boolean resolve, boolean oit) {
+    BoneProgram(boolean resolve, boolean oit, BonePalette mode) {
         id = glCreateProgram();
         try {
-            attach(GL_VERTEX_SHADER, resolve ? "fullscreen.vert" : "bones.vert", false);
-            attach(GL_FRAGMENT_SHADER, resolve ? "resolve.frag" : "surface.frag", oit);
+            attach(GL_VERTEX_SHADER, resolve ? "fullscreen.vert" : "bones.vert", false, mode);
+            attach(GL_FRAGMENT_SHADER, resolve ? "resolve.frag" : "surface.frag", oit, mode);
             glLinkProgram(id);
             if (glGetProgrami(id, GL_LINK_STATUS) == GL_FALSE)
                 throw new IllegalStateException(glGetProgramInfoLog(id));
@@ -29,11 +29,13 @@ final class BoneProgram implements AutoCloseable {
                 glUniform1i(location("Base"), 0);
                 glUniform1i(location("Overlay"), 1);
                 glUniform1i(location("Lightmap"), 2);
-                int block = glGetUniformBlockIndex(id, "Bones");
-                if (block == GL_INVALID_INDEX || glGetActiveUniformBlocki(id, block, GL_UNIFORM_BLOCK_DATA_SIZE)
-                    != BonePipeline.PALETTE_BYTES)
-                    throw new IllegalStateException("Unexpected bone palette layout");
-                glUniformBlockBinding(id, block, 0);
+                if (mode == BonePalette.UBO) {
+                    int block = glGetUniformBlockIndex(id, "Bones");
+                    if (block == GL_INVALID_INDEX || glGetActiveUniformBlocki(id, block, GL_UNIFORM_BLOCK_DATA_SIZE)
+                        != mode.maxBones * YsmModel.BONE_STRIDE)
+                        throw new IllegalStateException("Unexpected bone palette layout");
+                    glUniformBlockBinding(id, block, 0);
+                }
             }
             modelView = location("ModelView");
             projection = location("Projection");
@@ -54,7 +56,7 @@ final class BoneProgram implements AutoCloseable {
         }
     }
 
-    private void attach(int stage, String file, boolean oit) {
+    private void attach(int stage, String file, boolean oit, BonePalette mode) {
         String text;
         try (var source = BoneProgram.class.getResourceAsStream("/assets/ysm/shaders/gpu/" + file)) {
             if (source == null)
@@ -63,6 +65,12 @@ final class BoneProgram implements AutoCloseable {
         } catch (IOException ex) {
             throw new UncheckedIOException(ex);
         }
+        if (mode == BonePalette.SSBO && file.equals("bones.vert"))
+            text = text.replace("#version 330 core", org.lwjgl.opengl.GL.getCapabilities().OpenGL43
+                ? "#version 430 core\n#define STORAGE"
+                : "#version 330 core\n"
+                + "#extension GL_ARB_shader_storage_buffer_object : require\n"
+                + "#extension GL_ARB_shading_language_420pack : require\n#define STORAGE");
         if (oit)
             text = text.replace("#version 330 core", "#version 330 core\n#define OIT");
         int shader = glCreateShader(stage);

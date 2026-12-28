@@ -16,13 +16,17 @@ record BakedAvatar(YsmModel body, YsmModel left, YsmModel right, float width, fl
             pixels.width(), pixels.height(), (x, y) -> pixels.argb(x, y) >>> 24);
     }
 
-    /** Body-only vertex and RGBA8 storage, rigid pose buffers and worst-case palette padding. */
-    long remoteBytes(int pixelWidth, int pixelHeight) {
-        long bones = body.boneCount();
+    /** Body-only vertex and RGBA8 storage. Each pose solver owns its own buffers. */
+    long staticBytes(int pixelWidth, int pixelHeight) {
         long vertices = (long)body.solidCount() + body.translucentCount();
-        return vertices * YsmModel.VERTEX_STRIDE + 4L * pixelWidth * pixelHeight
-            + bones * (3L * PoseRig.STRIDE + Integer.BYTES)
-            + Math.max(BonePalette.UBO.maxBones, bones) * YsmModel.BONE_STRIDE;
+        return vertices * YsmModel.VERTEX_STRIDE + 4L * pixelWidth * pixelHeight;
+    }
+
+    long poseBytes(BonePalette mode) {
+        long bones = body.boneCount();
+        long palette = mode == BonePalette.UBO ? mode.maxBones : bones;
+        long schedule = bones > BonePalette.UBO.maxBones ? bones * Integer.BYTES : 0;
+        return bones * 3L * PoseRig.STRIDE + schedule + palette * YsmModel.BONE_STRIDE;
     }
 
     static BakedAvatar bake(String main, String arms, float width, float height, JsonObject physics,

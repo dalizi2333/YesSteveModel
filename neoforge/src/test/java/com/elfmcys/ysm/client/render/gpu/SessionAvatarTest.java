@@ -71,7 +71,44 @@ final class SessionAvatarTest {
             assertNull(data.left());
             assertNull(data.right());
             assertEquals(6, data.body().solidCount());
-            assertEquals(6 * 36 + 64 * 32 * 4 + 3 * 48 + 4 + 128 * 128, data.remoteBytes(64, 32));
+            assertEquals(6 * 36 + 64 * 32 * 4, data.staticBytes(64, 32));
+            assertEquals(3 * 48 + 128, data.poseBytes(BonePalette.SSBO));
+            assertEquals(3 * 48 + 128 * 128, data.poseBytes(BonePalette.UBO));
+        }
+    }
+
+    @Test
+    void oneUploadSurvivesUntilTheLastIndependentRemotePoseIsReleased() throws IOException {
+        var released = new ArrayList<YsmModel>();
+        try (var data = BakedAvatar.session(avatar(COLOR), false)) {
+            var shared = new SharedBody<>(data.body(), data.staticBytes(64, 32),
+                data.poseBytes(BonePalette.SSBO), released::add);
+            long resident = shared.staticBytes + shared.poseBytes;
+            shared.retain();
+            resident += shared.poseBytes;
+            assertEquals(2, shared.references);
+            var first = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
+            var second = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
+            shared.data.locals(first, 0.5f, 0, 0, 0, false, null, null);
+            shared.data.locals(second, -0.25f, 0, 0, 0, false, null, null);
+            assertEquals(-0.5f, first.getFloat(4));
+            assertEquals(0.25f, second.getFloat(4));
+            resident -= shared.releaseBytes();
+            shared.release();
+            assertEquals(1, shared.references);
+            assertTrue(released.isEmpty());
+            assertEquals(shared.staticBytes + shared.poseBytes, resident);
+            // A failed third pose rolls back its retain without invalidating the survivor.
+            shared.retain();
+            shared.release();
+            assertTrue(released.isEmpty());
+            resident -= shared.releaseBytes();
+            shared.release();
+            assertEquals(0, resident);
+            assertEquals(0, shared.references);
+            assertEquals(java.util.List.of(data.body()), released);
+            assertThrows(IllegalStateException.class, shared::retain);
+            assertThrows(IllegalStateException.class, shared::release);
         }
     }
 

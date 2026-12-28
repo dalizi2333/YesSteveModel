@@ -18,6 +18,7 @@ final class RemoteAvatars {
     // Match Flywheel's connection residency allowance, charging expanded geometry separately.
     private static final long BUDGET = 64L << 20;
     private final Map<UUID, Entry> entries = new HashMap<>();
+    private final Map<String, SharedBody<ModelPack.Body>> uploads = new HashMap<>();
     private final LinkedHashMap<UUID, Entry> waiting = new LinkedHashMap<>();
     private final SkinQueue<ModelPack.Prepared> bakes =
         new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
@@ -27,10 +28,9 @@ final class RemoteAvatars {
 
     static final class Entry extends PlayerModels.Body {
         final RemotePlayer player;
-        final SkinUpdate update;
-        final SkinAsset asset;
+        SkinUpdate update;
+        SkinAsset asset;
         ModelPack model;
-        long bytes;
         long lastDraw = -1;
 
         Entry(RemotePlayer player, SkinUpdate update, SkinAsset asset) {
@@ -68,8 +68,14 @@ final class RemoteAvatars {
 
     void replace(SkinUpdate update, SkinAsset asset) {
         var id = SkinRemoteAvatarUpdate.player(update.target());
-        if (id != null) remove(id);
         var player = id == null ? null : tracked(id);
+        var previous = entries.get(id);
+        if (previous != null && previous.player == player && previous.asset.digest().equals(asset.digest())) {
+            previous.asset = asset;
+            previous.update = update;
+            return;
+        }
+        if (previous != null) remove(id);
         if (player == null || !asset.isAvatar() || waiting.size() + (working == null ? 0 : 1) >= SkinRegistry.PAGE) {
             ClientSkins.rejectModel(update, asset);
             return;
@@ -94,28 +100,41 @@ final class RemoteAvatars {
             }
         }
         if (!canUpload) return;
-        if (working == null) {
-            if (waiting.isEmpty()) return;
-            working = waiting.pollFirstEntry().getValue();
-            var asset = working.asset; // Never capture the player or world in a worker.
-            bakes.replace(() -> ModelPack.prepare(asset, false));
-        }
-        var entry = working;
+        if (working == null && waiting.isEmpty()) return;
+        var entry = working == null ? waiting.pollFirstEntry().getValue() : working;
         if (entry.player != tracked(entry.player.getUUID())) {
             remove(entry.player.getUUID());
             return;
         }
         try {
+            var asset = entry.asset;
+            if (working == null) {
+                var shared = uploads.get(asset.digest());
+                if (shared != null) {
+                    if (shared.poseBytes > BUDGET - resident || owner.paletteMode(true) != shared.data.mode()) {
+                        reject(entry);
+                        return;
+                    }
+                    entry.model = new ModelPack(shared);
+                    resident += shared.poseBytes;
+                    return;
+                }
+                working = entry;
+                // The worker only captures the verified asset, never a player or world.
+                bakes.replace(() -> ModelPack.prepare(asset, false));
+            }
             if (!bakes.ready()) return;
             try (var data = bakes.take()) {
-                long bytes = data.geometry().remoteBytes(data.image().getWidth(), data.image().getHeight());
+                var mode = owner.paletteMode(true);
+                long bytes = data.geometry().staticBytes(data.image().getWidth(), data.image().getHeight())
+                    + data.geometry().poseBytes(mode);
                 if (bytes > BUDGET - resident) {
                     reject(entry);
                     return;
                 }
-                entry.model = owner.upload(data);
+                entry.model = new ModelPack(data, mode);
+                uploads.put(asset.digest(), entry.model.shared);
                 resident += bytes;
-                entry.bytes = bytes;
                 working = null;
             }
         } catch (RuntimeException failed) {
@@ -142,9 +161,10 @@ final class RemoteAvatars {
             bakes.clear();
         }
         if (entry.model != null) {
-            resident -= entry.bytes;
             var model = entry.model;
             entry.model = null;
+            resident -= model.shared.releaseBytes();
+            if (model.shared.references == 1) uploads.remove(entry.asset.digest(), model.shared);
             model.close();
         }
     }

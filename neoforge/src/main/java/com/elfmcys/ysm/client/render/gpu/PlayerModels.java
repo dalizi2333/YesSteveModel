@@ -312,10 +312,14 @@ public final class PlayerModels {
     }
 
     ModelPack upload(ModelPack.Prepared prepared) {
+        return new ModelPack(prepared, paletteMode(prepared.session()));
+    }
+
+    BonePalette paletteMode(boolean session) {
         if (!BonePipeline.supported() || ShadersModHelper.isShaderPackInUse())
             throw new IllegalStateException("Unsupported rendering backend or external shader pack");
-        if (pipeline == null) pipeline = createPipeline(prepared.session());
-        return new ModelPack(prepared, pipeline.mode);
+        if (pipeline == null) pipeline = createPipeline(session);
+        return pipeline.mode;
     }
 
     private void updateLocal(Minecraft mc) {

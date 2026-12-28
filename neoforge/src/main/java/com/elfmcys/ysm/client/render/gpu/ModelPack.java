@@ -16,6 +16,7 @@ import static org.lwjgl.opengl.GL33C.*;
 
 /** CPU preparation and render-thread ownership for local or connection-scoped geometry. */
 final class ModelPack implements AutoCloseable {
+    final SharedBody<Body> shared;
     final YsmModel model;
     final StaticMesh mesh;
     final int texture;
@@ -28,6 +29,17 @@ final class ModelPack implements AutoCloseable {
     final PoseDriver driver;
     final Arm leftArm;
     final Arm rightArm;
+    private boolean closed;
+
+    /** No owner, player state, arm meshes or per-instance driver retained by the shared upload. */
+    record Body(YsmModel model, StaticMesh mesh, int texture, int textureWidth, int textureHeight,
+                float width, float height, PoseRig rig, BonePalette mode) {
+        void close() {
+            glDeleteTextures(texture);
+            mesh.close();
+            model.close();
+        }
+    }
 
     /** Owns all CPU upload buffers until adopted or discarded. Contains no GL resources. */
     record Prepared(String name, NativeImage image, BakedAvatar geometry, byte[] coverage, boolean session) implements AutoCloseable {
@@ -78,6 +90,31 @@ final class ModelPack implements AutoCloseable {
             if (right != null) right.mesh().close();
             if (left != null) left.mesh().close();
             mesh.close();
+            throw failure;
+        }
+        var body = new Body(model, mesh, texture, textureWidth, textureHeight, width, height, geometry.rig(), mode);
+        shared = new SharedBody<>(body, geometry.staticBytes(textureWidth, textureHeight), geometry.poseBytes(mode), Body::close);
+    }
+
+    /** Another tracked player using a live remote upload. Its pose, history and palette remain private. */
+    ModelPack(SharedBody<Body> shared) {
+        this.shared = shared;
+        var body = shared.data;
+        model = body.model;
+        mesh = body.mesh;
+        texture = body.texture;
+        textureWidth = body.textureWidth;
+        textureHeight = body.textureHeight;
+        width = body.width;
+        height = body.height;
+        coverage = null;
+        leftArm = rightArm = null;
+        palette = ByteBuffer.allocateDirect(model.boneCount() * YsmModel.BONE_STRIDE).order(ByteOrder.nativeOrder());
+        shared.retain();
+        try {
+            driver = new PoseDriver(body.rig, model, body.mode, true);
+        } catch (RuntimeException | Error failure) {
+            shared.release();
             throw failure;
         }
     }
@@ -168,11 +205,11 @@ final class ModelPack implements AutoCloseable {
 
     @Override
     public void close() {
+        if (closed) return;
+        closed = true;
         driver.close();
         if (rightArm != null) rightArm.mesh().close();
         if (leftArm != null) leftArm.mesh().close();
-        glDeleteTextures(texture);
-        mesh.close();
-        model.close();
+        shared.release();
     }
 }

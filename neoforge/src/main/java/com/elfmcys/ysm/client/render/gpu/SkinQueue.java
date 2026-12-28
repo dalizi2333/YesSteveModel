@@ -30,8 +30,10 @@ final class SkinQueue<T> {
     void clear() {
         next = null;
         if (running != null) {
-            retiring = running.thenAccept(data -> {
+            // Superseded failures have no consumer. Do not retain their exception on this mailbox.
+            retiring = running.handle((data, ignored) -> {
                 if (data != null) discard.accept(data);
+                return null;
             });
             running = null;
         }

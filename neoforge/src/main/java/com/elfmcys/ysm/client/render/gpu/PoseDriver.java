@@ -13,6 +13,7 @@ final class PoseDriver implements AutoCloseable {
     private static final boolean FORCE_CPU = "cpu".equals(System.getProperty("ysm.gpu.pose"));
     final PoseRig rig;
     final BonePalette mode;
+    final boolean session;
     final BoneAttributes attributes;
     final PoseSnapshot snapshot;
     final ByteBuffer host;
@@ -29,7 +30,8 @@ final class PoseDriver implements AutoCloseable {
     private PlayerModels.PoseSource failedSource;
     private PlayerModels.PoseSource lastSource;
 
-    PoseDriver(PoseRig rig, YsmModel model, BonePalette mode) {
+    PoseDriver(PoseRig rig, YsmModel model, BonePalette mode, boolean session) {
+        this.session = session;
         this.mode = mode;
         this.rig = rig;
         attributes = new BoneAttributes(model);
@@ -49,12 +51,12 @@ final class PoseDriver implements AutoCloseable {
                 }
             } catch (NoClassDefFoundError missing) {
                 backendMissing = true;
-                LOG.warn("Missing Flywheel pose backend ({}), using Java bone matrices", missing.getMessage());
+                if (!session) LOG.warn("Missing Flywheel pose backend ({}), using Java bone matrices", missing.getMessage());
             } catch (RuntimeException | LinkageError failure) {
-                LOG.warn("Flywheel compute unavailable, using Java bone matrices", failure);
+                if (!session) LOG.warn("Flywheel compute unavailable, using Java bone matrices", failure);
             }
         }
-        LOG.info("YSM pose backend={} stride={} bones={} activeSprings={} palette={}", solver == null ? "cpu" : "compute",
+        if (!session) LOG.info("YSM pose backend={} stride={} bones={} activeSprings={} palette={}", solver == null ? "cpu" : "compute",
             scaled ? BoneAttributes.STRIDE : PoseRig.STRIDE, attributes.count(), rig.springs(), mode == BonePalette.SSBO ? "ssbo" : "ubo");
     }
 
@@ -79,7 +81,7 @@ final class PoseDriver implements AutoCloseable {
                 input = extended;
             } catch (RuntimeException failure) {
                 failedSource = source;
-                LOG.warn("Invalid pose source for this installation, using the host animation", failure);
+                if (!session) LOG.warn("Invalid pose source for this installation, using the host animation", failure);
             }
         }
         boolean change = scaled != (input == extended);
@@ -104,7 +106,7 @@ final class PoseDriver implements AutoCloseable {
             } catch (RuntimeException | LinkageError failure) {
                 close();
                 reset = true;
-                LOG.warn("Disabling compute for the current skin, using Java pose and physics", failure);
+                if (!session) LOG.warn("Disabling compute for the current skin, using Java pose and physics", failure);
             }
         }
         // Keep a Java history only for the CPU fallback, consumers of animated attachments or the test probe.

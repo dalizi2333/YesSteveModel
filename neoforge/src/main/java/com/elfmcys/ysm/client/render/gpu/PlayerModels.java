@@ -78,6 +78,7 @@ public final class PlayerModels {
     private final Matrix4f pose = new Matrix4f();
     private final Matrix3f normal = new Matrix3f();
     private ModelPack pack;
+    private boolean sessionBodyDrawn;
     private boolean openRequested;
     private final AvatarSkins variants = new AvatarSkins();
     private BonePipeline pipeline;
@@ -130,7 +131,7 @@ public final class PlayerModels {
         bus.addListener(RenderFrameEvent.Pre.class, this::updateSkin);
         bus.addListener(EventPriority.LOW, RenderFrameEvent.Pre.class, event -> {
             var mc = Minecraft.getInstance();
-            if (mc.screen instanceof SkinSelector screen && mc.getOverlay() == null)
+            if (mc.screen instanceof SkinSelector screen)
                 screen.prepare(pack, variants, pipeline);
         });
         bus.addListener(RenderLevelStageEvent.AfterOpaqueBlocks.class, this::begin);
@@ -143,9 +144,15 @@ public final class PlayerModels {
 
     public static long sessionRevision() { return active.variants.revision(); }
 
+    /** A complete session model is installed. A material-only overlay does not count. */
+    public static boolean sessionModelActive() { return active.variants.hasModel(); }
+
+    /** Successful world-body submission in this frame, observable at RenderFrameEvent.Post. */
+    public static boolean sessionBodyDrawn() { return active.sessionBodyDrawn; }
+
     public static void openSelector() {
         var mc = Minecraft.getInstance();
-        if (active.pack != null && mc.level != null) mc.setScreen(new SkinSelector());
+        if ((active.pack != null || sessionModelActive()) && mc.level != null) mc.setScreen(new SkinSelector());
     }
 
     public static void captureProjection(Matrix4f projection) {
@@ -179,8 +186,8 @@ public final class PlayerModels {
 
     private static PoseDriver lastPose() {
         if (!Minecraft.getInstance().isSameThread()) throw new IllegalStateException("Expected the client thread");
-        if (active == null || active.pack == null) return null;
-        var driver = active.pack.driver;
+        if (active == null || active.variants.visible() == null) return null;
+        var driver = active.variants.visible().driver;
         return driver.solved(active.frame) ? driver : null;
     }
 
@@ -196,9 +203,9 @@ public final class PlayerModels {
         return driver != null && driver.snapshot.locator(id, occurrence, target);
     }
 
-    /** The installed folder, or an empty string for vanilla. Client thread only. */
+    /** The visible local folder, @session for an in-memory model, or an empty string for vanilla. */
     public static String currentSkin() {
-        return active.installed;
+        return active.variants.selected && sessionModelActive() ? "@session" : active.installed;
     }
 
     /** Status of the most recent request. A failed replacement leaves currentSkin unchanged. */
@@ -237,6 +244,7 @@ public final class PlayerModels {
     private void reset() {
         skins.clear();
         levelActive = collecting = pending = false;
+        sessionBodyDrawn = false;
         openRequested = false;
         variants.disconnect();
         if (pack != null) pack.close();
@@ -250,21 +258,38 @@ public final class PlayerModels {
         status = SkinStatus.READY;
     }
 
-    private static BonePipeline createPipeline() {
+    private static BonePipeline createPipeline(boolean session) {
         var mode = BonePalette.current();
         try {
             return new BonePipeline(mode);
         } catch (RuntimeException failure) {
             if (mode != BonePalette.SSBO) throw failure;
-            LOG.warn("Vertex SSBO initialization failed, falling back to a 128-bone UBO", failure);
+            if (!session) LOG.warn("Vertex SSBO initialization failed, falling back to a 128-bone UBO", failure);
             return new BonePipeline(BonePalette.UBO);
         }
     }
 
     private void updateSkin(RenderFrameEvent.Pre event) {
         frame++;
+        sessionBodyDrawn = false;
         var mc = Minecraft.getInstance();
-        if (status != SkinStatus.LOADING || mc.level == null) return;
+        if (mc.level == null) return;
+        if (status == SkinStatus.LOADING) updateLocal(mc);
+        if (mc.getOverlay() == null) variants.upload(this);
+        if (pack == null && !variants.hasModel() && pipeline != null) {
+            pipeline.close();
+            pipeline = null;
+        }
+    }
+
+    ModelPack upload(ModelPack.Prepared prepared) {
+        if (!BonePipeline.supported() || ShadersModHelper.isShaderPackInUse())
+            throw new IllegalStateException("Unsupported rendering backend or external shader pack");
+        if (pipeline == null) pipeline = createPipeline(prepared.session());
+        return new ModelPack(prepared, pipeline.mode);
+    }
+
+    private void updateLocal(Minecraft mc) {
         // Commit a complete body, arms and texture before any view can consume this frame.
         ModelPack replacement = null;
         String name = "";
@@ -273,20 +298,13 @@ public final class PlayerModels {
                 if (!skins.ready()) return;
                 try (var prepared = skins.take()) {
                     if (prepared != null) {
-                        if (!BonePipeline.supported() || ShadersModHelper.isShaderPackInUse())
-                            throw new IllegalStateException("Unsupported rendering backend or external shader pack");
-                        if (pipeline == null) pipeline = createPipeline();
                         name = prepared.name();
-                        replacement = new ModelPack(prepared, pipeline.mode);
+                        replacement = upload(prepared);
                     }
                 }
             }
         } catch (RuntimeException failure) {
             if (replacement != null) replacement.close();
-            if (pack == null && pipeline != null) {
-                pipeline.close();
-                pipeline = null;
-            }
             status = SkinStatus.FAILED;
             LOG.error("Cannot replace the local YSM model. Keeping the previous skin", failure);
             if (notifyPlayer) mc.gui.setOverlayMessage(Component.literal("YSM: skin load failed"), false);
@@ -299,10 +317,6 @@ public final class PlayerModels {
         sessionOverride = requested;
         status = SkinStatus.READY;
         if (previous != null) previous.close();
-        if (pack == null && pipeline != null) {
-            pipeline.close();
-            pipeline = null;
-        }
         if (pack != null) {
             LOG.info("YSM loaded {}: {} bones, {} solid and {} alpha vertices, {} static bytes",
                 name, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount, pack.mesh.bytes());
@@ -316,7 +330,7 @@ public final class PlayerModels {
             || RenderSystem.outputDepthTextureOverride != null) return;
         var target = Minecraft.getInstance().getMainRenderTarget();
         if (!(target.getColorTexture() instanceof GlTexture) || !(target.getDepthTexture() instanceof GlTexture)) return;
-        levelActive = collecting = pack != null;
+        levelActive = collecting = variants.visible() != null;
     }
 
     public static boolean prepareBody(AvatarRenderState avatar, Matrix4f hostPose, int light, int overlay, int tint) {
@@ -327,7 +341,7 @@ public final class PlayerModels {
             || avatar.outlineColor != 0 || (!avatar.hasPose(Pose.STANDING) && !avatar.hasPose(Pose.CROUCHING))
             || avatar.deathTime > 0 || avatar.isPassenger) return false;
 
-        var pack = self.pack;
+        var pack = self.variants.visible();
         // Undo the host's model-space offset and axis inversion. Keep world position, rotation and player scale.
         self.pose.set(hostPose).translate(0, 1.501f, 0).scale(-pack.width, -pack.height, pack.width);
         self.pose.normal(self.normal);
@@ -365,6 +379,7 @@ public final class PlayerModels {
         collecting = false;
         if (!pending) return;
         pending = false;
+        var pack = variants.visible();
         var mc = Minecraft.getInstance();
         var target = mc.getMainRenderTarget();
         var depth = (GlTexture)target.getDepthTexture();
@@ -387,6 +402,7 @@ public final class PlayerModels {
         }
         int gpuPalette = driver.palette();
         if (!submit(pack.mesh, pack.palette, inputs, gpuPalette)) return;
+        sessionBodyDrawn = variants.selected && variants.hasModel();
         if (observer != null) observer.drawn(null, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount);
     }
 
@@ -395,6 +411,7 @@ public final class PlayerModels {
         if (!levelActive || event.getPlayer() != mc.player) return;
         var hand = HandTarget.capture(mc.getMainRenderTarget());
         if (hand == null) return;
+        var pack = variants.visible();
         boolean left = event.getArm() == HumanoidArm.LEFT;
         var part = left ? pack.leftArm : pack.rightArm;
         if (part == null) return;
@@ -426,9 +443,10 @@ public final class PlayerModels {
             return true;
         } catch (IllegalStateException | IllegalArgumentException failure) {
             // A body may already have been suppressed. Do not replay a partially drawn pass.
+            boolean session = variants.hasModel() && variants.selected;
             reset();
             status = SkinStatus.FAILED;
-            LOG.error("YSM GPU pass failed, keeping the vanilla player until reload", failure);
+            if (!session) LOG.error("YSM GPU pass failed, keeping the vanilla player until reload", failure);
             return false;
         } finally {
             GlStateManager._glBindFramebuffer(GL_DRAW_FRAMEBUFFER, previous);

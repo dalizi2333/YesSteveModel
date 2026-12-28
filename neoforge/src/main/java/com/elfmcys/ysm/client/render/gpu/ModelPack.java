@@ -2,8 +2,9 @@ package com.elfmcys.ysm.client.render.gpu;
 
 import com.elfmcys.ysm.model.PlayerAsset;
 import com.mojang.blaze3d.platform.NativeImage;
+import dev.engine_room.flywheel.api.skin.ClientSkins;
+import dev.engine_room.flywheel.api.skin.SkinAsset;
 import java.io.IOException;
-import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -13,7 +14,7 @@ import java.util.function.IntBinaryOperator;
 
 import static org.lwjgl.opengl.GL33C.*;
 
-/** A local, explicitly selected folder model. No server paths, scripts, archives or implicit model discovery. */
+/** CPU preparation and render-thread ownership for local or connection-scoped geometry. */
 final class ModelPack implements AutoCloseable {
     final YsmModel model;
     final StaticMesh mesh;
@@ -29,13 +30,10 @@ final class ModelPack implements AutoCloseable {
     final Arm rightArm;
 
     /** Owns all CPU upload buffers until adopted or discarded. Contains no GL resources. */
-    record Prepared(String name, NativeImage image, YsmModel body, YsmModel left, YsmModel right,
-                    float width, float height, PoseRig rig, byte[] coverage) implements AutoCloseable {
+    record Prepared(String name, NativeImage image, BakedAvatar geometry, byte[] coverage, boolean session) implements AutoCloseable {
         @Override
         public void close() {
-            if (right != null) right.close();
-            if (left != null) left.close();
-            body.discardVertices();
+            geometry.close();
             image.close();
         }
     }
@@ -54,25 +52,26 @@ final class ModelPack implements AutoCloseable {
     /** Render thread only. The skeleton remains usable after Prepared discards its static vertices. */
     ModelPack(Prepared data, BonePalette mode) {
         // Reject unsupported replacements before allocating any GL objects or retiring the existing model.
-        mode.requireCapacity(data.body.boneCount());
-        if (data.left != null) mode.requireCapacity(data.left.boneCount());
-        if (data.right != null) mode.requireCapacity(data.right.boneCount());
-        model = data.body;
+        var geometry = data.geometry;
+        mode.requireCapacity(geometry.body().boneCount());
+        if (geometry.left() != null) mode.requireCapacity(geometry.left().boneCount());
+        if (geometry.right() != null) mode.requireCapacity(geometry.right().boneCount());
+        model = geometry.body();
         textureWidth = data.image.getWidth();
         textureHeight = data.image.getHeight();
         // Only an eligible session template needs a coverage mask. Copy it once, never read back from GL.
         coverage = data.coverage;
-        width = data.width;
-        height = data.height;
+        width = geometry.width();
+        height = geometry.height();
         palette = ByteBuffer.allocateDirect(model.boneCount() * YsmModel.BONE_STRIDE)
             .order(ByteOrder.nativeOrder());
         mesh = new StaticMesh(model.vertices(), model.solidCount(), model.translucentCount());
         Arm left = null, right = null;
         PoseDriver candidate = null;
         try {
-            driver = candidate = new PoseDriver(data.rig, model, mode);
-            leftArm = left = Arm.upload(data.left);
-            rightArm = right = Arm.upload(data.right);
+            driver = candidate = new PoseDriver(geometry.rig(), model, mode, data.session);
+            leftArm = left = Arm.upload(geometry.left());
+            rightArm = right = Arm.upload(geometry.right());
             texture = upload(data.image);
         } catch (RuntimeException | Error failure) {
             if (candidate != null) candidate.close();
@@ -103,34 +102,32 @@ final class ModelPack implements AutoCloseable {
                 throw new IOException("Model folder escapes the local catalog");
         }
         var asset = PlayerAsset.load(root, ModelPack.class);
-        var bodyJson = asset.bodyJson();
-        var arms = asset.arms();
-        var png = asset.png();
-        float width = asset.widthScale(), height = asset.heightScale();
-        var physics = asset.physics();
-        boolean fromManifest = asset.fromManifest();
-        NativeImage image = NativeImage.read(png);
-        YsmModel body = null, left = null, right = null;
+        String arms = asset.arms() == null ? null : new String(asset.arms(), StandardCharsets.UTF_8);
+        var image = NativeImage.read(asset.png());
         try {
             int w = image.getWidth(), h = image.getHeight();
             IntBinaryOperator alpha = (x, y) -> image.getPixel(x, y) >>> 24;
-            body = YsmModel.read(new StringReader(bodyJson), w, h, alpha);
-            if (arms != null) {
-                String armJson = new String(arms, StandardCharsets.UTF_8);
-                left = YsmModel.readArm(new StringReader(armJson), w, h, alpha, true);
-                right = YsmModel.readArm(new StringReader(armJson), w, h, alpha, false);
-            }
             byte[] coverage = null;
             if (w <= 256 && h <= 256) {
                 coverage = new byte[w * h];
                 for (int i = 0; i < coverage.length; i++) coverage[i] = (byte)alpha.applyAsInt(i % w, i / w);
             }
-            return new Prepared(name, image, body, left, right, width, height, body.rig(physics, fromManifest), coverage);
+            var geometry = BakedAvatar.bake(asset.bodyJson(), arms, asset.widthScale(), asset.heightScale(),
+                asset.physics(), asset.fromManifest(), w, h, alpha);
+            return new Prepared(name, image, geometry, coverage, false);
         } catch (RuntimeException | Error failure) {
-            if (right != null) right.close();
-            if (left != null) left.close();
-            if (body != null) body.close();
             image.close();
+            throw failure;
+        }
+    }
+
+    /** Worker only. The bounded avatar format carries no manifest, file references or physics. */
+    static Prepared prepare(SkinAsset asset) {
+        var geometry = BakedAvatar.session(asset);
+        try {
+            return new Prepared("@session", ClientSkins.image(asset.palette()), geometry, null, true);
+        } catch (RuntimeException | Error failure) {
+            geometry.close();
             throw failure;
         }
     }

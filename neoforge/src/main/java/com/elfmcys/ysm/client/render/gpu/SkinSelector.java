@@ -20,7 +20,7 @@ import org.joml.Vector4f;
 
 import static org.lwjgl.opengl.GL33C.*;
 
-/** Two material choices on the current template. Each visible card owns a clock, pose and target. */
+/** Local and session previews. Each visible card owns a clock, pose and target. */
 final class SkinSelector extends Screen {
     private static final int TOP = 29;
     private final Button[] choices = new Button[2];
@@ -50,11 +50,12 @@ final class SkinSelector extends Screen {
 
     private int left(int i) { return width / 2 + (i == 0 ? -w - 5 : 5); }
 
-    void prepare(ModelPack pack, AvatarSkins skins, BonePipeline pipeline) {
-        if (pack == null || pipeline == null) { onClose(); return; }
-        if (pack != template) {
+    void prepare(ModelPack local, AvatarSkins skins, BonePipeline pipeline) {
+        var session = skins.session();
+        if ((local == null && session == null) || pipeline == null) { onClose(); return; }
+        if (local != template) {
             release();
-            template = pack;
+            template = local;
         }
         variants = skins;
         if (revision != skins.revision()) {
@@ -63,10 +64,13 @@ final class SkinSelector extends Screen {
             revision = skins.revision();
         }
         choices[1].active = revision > 0;
+        // Invalidate any revoked preview even while an overlay blocks new draws.
+        if (Minecraft.getInstance().getOverlay() != null) return;
         long now = System.nanoTime();
         try {
             for (int i = 0; i < 2; i++) {
-                if (!choices[i].active) continue;
+                var pack = i == 0 ? local : session;
+                if (pack == null) continue;
                 if (cards[i] == null) cards[i] = new Card(pack);
                 var card = cards[i];
                 var sample = card.clock.advance(now, hover[i], choices[i].isFocused());
@@ -75,7 +79,7 @@ final class SkinSelector extends Screen {
                 redraws++;
             }
         } catch (RuntimeException failure) {
-            com.mojang.logging.LogUtils.getLogger().error("YSM preview unavailable", failure);
+            if (!skins.hasModel()) com.mojang.logging.LogUtils.getLogger().error("YSM preview unavailable", failure);
             onClose();
         }
     }
@@ -90,7 +94,7 @@ final class SkinSelector extends Screen {
                     || choices[i].isHovered();
             var card = cards[i];
             if (card != null) card.surface.blit(gui, x, TOP, w, h);
-            else gui.centeredText(font, "No session skin", x + w / 2, TOP + h / 2, 0xffb9c1cc);
+            else gui.centeredText(font, i == 0 ? "Vanilla" : "No session skin", x + w / 2, TOP + h / 2, 0xffb9c1cc);
             boolean selected = variants != null && variants.selected == (i == 1);
             gui.outline(x - 1, TOP - 1, w + 2, h + 2, selected ? 0xffffb65e : hover[i] ? 0xffbdc9df : 0xff445269);
         }
@@ -118,7 +122,7 @@ final class SkinSelector extends Screen {
 
         Card(ModelPack pack) {
             palette = ByteBuffer.allocateDirect(pack.palette.capacity()).order(ByteOrder.nativeOrder());
-            driver = new PoseDriver(pack.driver.rig, pack.model, pack.driver.mode);
+            driver = new PoseDriver(pack.driver.rig, pack.model, pack.driver.mode, pack.driver.session);
             try {
                 surface = new PreviewSurface(256, 320);
             } catch (RuntimeException | Error failure) {

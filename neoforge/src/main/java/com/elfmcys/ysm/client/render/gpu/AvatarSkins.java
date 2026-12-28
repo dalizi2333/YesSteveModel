@@ -2,18 +2,23 @@ package com.elfmcys.ysm.client.render.gpu;
 
 import com.mojang.blaze3d.opengl.GlTexture;
 import dev.engine_room.flywheel.api.skin.ClientSkins;
+import dev.engine_room.flywheel.api.skin.SkinAsset;
 import dev.engine_room.flywheel.api.skin.SkinPixels;
 import dev.engine_room.flywheel.api.skin.SkinTextures;
 import dev.engine_room.flywheel.api.skin.SkinUpdate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 
-/** The remote may supply colors for the active local template. It cannot select a file or alter alpha coverage. */
-final class AvatarSkins implements ClientSkins.Receiver {
+/** Owns one connection's overlay or complete model. The local template is only borrowed. */
+final class AvatarSkins implements ClientSkins.AvatarReceiver {
     static final Identifier ADAPTER = Identifier.fromNamespaceAndPath("ysm", "avatar");
     static final Identifier ACTIVE = Identifier.fromNamespaceAndPath("ysm", "active");
     private final SkinTextures textures = new SkinTextures();
+    private final SkinQueue<ModelPack.Prepared> bakes =
+        new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
     private ModelPack template;
+    private ModelPack avatar;
+    private SkinAsset requested;
     private SkinUpdate pending;
     private SkinUpdate installed;
     private int remote;
@@ -22,19 +27,51 @@ final class AvatarSkins implements ClientSkins.Receiver {
     @Override
     public void replace(SkinUpdate update) {
         if (!ACTIVE.equals(update.target())) return;
-        if (update.base() == null) {
-            disconnectMaterial();
-            return;
-        }
+        clearSession();
+        if (update.base() == null) return;
         if (template == null) pending = update;
         else apply(update);
     }
 
+    @Override
+    public void replaceModel(SkinUpdate update, SkinAsset asset) {
+        if (!ACTIVE.equals(update.target()) || !asset.isAvatar())
+            throw new IllegalArgumentException("Expected an active avatar");
+        // A superseded grant cannot stay visible while the next model is baking.
+        clearSession();
+        requested = asset;
+        pending = update;
+        bakes.replace(() -> ModelPack.prepare(asset));
+    }
+
+    /** Frame start, after Flywheel has withdrawn revocations. No GL work on the worker. */
+    void upload(PlayerModels owner) {
+        if (requested == null) return;
+        var asset = requested;
+        var update = pending;
+        try {
+            if (!bakes.ready()) return;
+            try (var data = bakes.take()) {
+                avatar = owner.upload(data);
+            }
+            selected = true;
+            installed = update;
+            requested = null;
+            pending = null;
+        } catch (RuntimeException failure) {
+            // Decoder failures may contain protected data. Report the revision only, over this connection.
+            clearSession();
+            ClientSkins.rejectModel(update, asset);
+        }
+    }
+
     void attach(ModelPack next, boolean sameTemplate) {
+        template = next;
+        // A local reload only replaces the fallback; it must not detach an independent model.
+        if (requested != null || avatar != null) return;
         var update = pending != null ? pending : sameTemplate ? installed : null;
         boolean choose = pending != null || selected;
         disconnectMaterial();
-        template = next;
         if (update != null && next != null) {
             try {
                 apply(update);
@@ -60,8 +97,25 @@ final class AvatarSkins implements ClientSkins.Receiver {
         selected = true;
     }
 
-    int texture(boolean session) { return session && remote != 0 ? remote : template.texture; }
+    boolean hasModel() { return avatar != null; }
+    ModelPack visible() { return selected && avatar != null ? avatar : template; }
+    ModelPack session() { return avatar != null ? avatar : installed != null ? template : null; }
+
+    int texture(boolean session) {
+        if (session && avatar != null) return avatar.texture;
+        return session && remote != 0 ? remote : template.texture;
+    }
+
     long revision() { return installed == null ? 0 : installed.revision(); }
+
+    private void clearSession() {
+        bakes.clear();
+        requested = null;
+        var previous = avatar;
+        avatar = null;
+        disconnectMaterial();
+        if (previous != null) previous.close();
+    }
 
     private void disconnectMaterial() {
         pending = installed = null;
@@ -72,7 +126,7 @@ final class AvatarSkins implements ClientSkins.Receiver {
 
     @Override
     public void disconnect() {
-        disconnectMaterial();
+        clearSession();
         template = null;
     }
 }

@@ -12,6 +12,8 @@ import dev.engine_room.flywheel.lib.util.ShadersModHelper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.renderer.Projection;
@@ -44,7 +46,7 @@ import org.slf4j.Logger;
 
 import static org.lwjgl.opengl.GL33C.*;
 
-/** Client-only local avatar. Prepared poses live from entity submission until the opaque feature pass ends. */
+/** Client-only avatars. Prepared poses live from entity submission until the opaque feature pass ends. */
 @Mod(value = "ysm", dist = Dist.CLIENT)
 public final class PlayerModels {
     public enum SkinStatus { LOADING, READY, FAILED }
@@ -75,8 +77,6 @@ public final class PlayerModels {
     private static final Vector3f LIGHT1 = new Vector3f(-0.2f, 1, 0.7f).normalize();
     private static final Matrix4f HAND_PROJECTION = new Matrix4f();
     private static PlayerModels active;
-    private final Matrix4f pose = new Matrix4f();
-    private final Matrix3f normal = new Matrix3f();
     private ModelPack pack;
     private boolean sessionBodyDrawn;
     private boolean openRequested;
@@ -92,19 +92,26 @@ public final class PlayerModels {
     private boolean notifyPlayer;
     private SkinStatus status = SkinStatus.READY;
     private boolean collecting;
-    private boolean pending;
-    private boolean armPoseReady;
-    private final Vector3f leftArm = new Vector3f();
-    private final Vector3f rightArm = new Vector3f();
+    private final Body local = new Body();
+    private final ArrayList<Body> pending = new ArrayList<>();
+    private Body lastBody;
+    private boolean drawingRemote;
+    private long pass;
     private long frame;
-    private double tick, posX, posY, posZ;
-    private float bodyYaw, scale;
-    private float headYaw, headPitch, walkPhase, walkSpeed;
-    private boolean crouching;
-    private int light;
-    private int overlay;
-    private int tint;
     private boolean levelActive;
+
+    /** Mutable submission inputs are reused by one player only, including the captured arm rotations. */
+    static class Body {
+        final Matrix4f pose = new Matrix4f();
+        final Matrix3f normal = new Matrix3f();
+        final Vector3f leftArm = new Vector3f();
+        final Vector3f rightArm = new Vector3f();
+        long pass;
+        int id, light, overlay, tint;
+        boolean armPoseReady, crouching;
+        double tick, posX, posY, posZ;
+        float bodyYaw, scale, headYaw, headPitch, walkPhase, walkSpeed;
+    }
 
     public PlayerModels(IEventBus modBus) {
         modBus.addListener(AddClientReloadListenersEvent.class, event -> event.addListener(
@@ -124,6 +131,7 @@ public final class PlayerModels {
                 return 1;
             })));
         bus.addListener(net.neoforged.neoforge.client.event.ClientTickEvent.Post.class, event -> {
+            variants.others.trackingChanged();
             if (!openRequested) return;
             openRequested = false;
             openSelector();
@@ -149,6 +157,24 @@ public final class PlayerModels {
 
     /** Successful world-body submission in this frame, observable at RenderFrameEvent.Post. */
     public static boolean sessionBodyDrawn() { return active.sessionBodyDrawn; }
+
+    public static long remoteRevision(UUID player) {
+        var entry = active.variants.others.visible(player);
+        return entry == null ? 0 : entry.update.revision();
+    }
+
+    public static boolean remoteModelActive(UUID player) { return remoteModel(player) != null; }
+
+    private static ModelPack remoteModel(UUID player) {
+        var entry = active.variants.others.visible(player);
+        return entry == null ? null : entry.model;
+    }
+
+    /** Successful submission of this exact tracked player in the current frame. */
+    public static boolean remoteBodyDrawn(UUID player) {
+        var entry = active.variants.others.visible(player);
+        return entry != null && entry.lastDraw == active.frame;
+    }
 
     public static void openSelector() {
         var mc = Minecraft.getInstance();
@@ -243,7 +269,9 @@ public final class PlayerModels {
 
     private void reset() {
         skins.clear();
-        levelActive = collecting = pending = false;
+        levelActive = collecting = false;
+        pending.clear();
+        lastBody = null;
         sessionBodyDrawn = false;
         openRequested = false;
         variants.disconnect();
@@ -273,10 +301,11 @@ public final class PlayerModels {
         frame++;
         sessionBodyDrawn = false;
         var mc = Minecraft.getInstance();
+        variants.others.update(this, mc.level != null && mc.getOverlay() == null);
         if (mc.level == null) return;
         if (status == SkinStatus.LOADING) updateLocal(mc);
         if (mc.getOverlay() == null) variants.upload(this);
-        if (pack == null && !variants.hasModel() && pipeline != null) {
+        if (pack == null && !variants.hasModel() && !variants.others.hasModel() && pipeline != null) {
             pipeline.close();
             pipeline = null;
         }
@@ -325,85 +354,123 @@ public final class PlayerModels {
     }
 
     private void begin(RenderLevelStageEvent.AfterOpaqueBlocks event) {
-        levelActive = collecting = pending = false;
+        levelActive = collecting = false;
+        pending.clear();
+        lastBody = null;
+        pass++;
         if (ShadersModHelper.isShaderPackInUse() || RenderSystem.outputColorTextureOverride != null
             || RenderSystem.outputDepthTextureOverride != null) return;
         var target = Minecraft.getInstance().getMainRenderTarget();
         if (!(target.getColorTexture() instanceof GlTexture) || !(target.getDepthTexture() instanceof GlTexture)) return;
-        levelActive = collecting = variants.visible() != null;
+        levelActive = variants.visible() != null;
+        collecting = levelActive || variants.others.hasModel();
     }
 
     public static boolean prepareBody(AvatarRenderState avatar, Matrix4f hostPose, int light, int overlay, int tint) {
         var self = active;
-        if (self == null || !self.collecting || self.pending) return false;
+        if (self == null || !self.collecting) return false;
         var mc = Minecraft.getInstance();
-        if (mc.player == null || avatar.id != mc.player.getId() || avatar.isInvisible || avatar.isSpectator
+        if (mc.player == null || mc.level == null || avatar.isInvisible || avatar.isSpectator
             || avatar.outlineColor != 0 || (!avatar.hasPose(Pose.STANDING) && !avatar.hasPose(Pose.CROUCHING))
             || avatar.deathTime > 0 || avatar.isPassenger) return false;
 
-        var pack = self.variants.visible();
+        Body body;
+        ModelPack pack;
+        if (avatar.id == mc.player.getId()) {
+            body = self.local;
+            pack = self.variants.visible();
+        } else {
+            var entry = self.variants.others.resolve(mc.level.getEntity(avatar.id));
+            if (entry == null) return false;
+            body = entry;
+            pack = entry.model;
+        }
+        if (pack == null || body.pass == self.pass) return false;
+        body.pass = self.pass;
+        body.id = avatar.id;
         // Undo the host's model-space offset and axis inversion. Keep world position, rotation and player scale.
-        self.pose.set(hostPose).translate(0, 1.501f, 0).scale(-pack.width, -pack.height, pack.width);
-        self.pose.normal(self.normal);
-        self.tick = mc.level.getGameTime() + (double)avatar.partialTick;
-        self.posX = avatar.x;
-        self.posY = avatar.y;
-        self.posZ = avatar.z;
-        self.bodyYaw = avatar.bodyRot;
-        self.scale = avatar.scale;
-        self.headYaw = (float)Math.toRadians(avatar.yRot);
-        self.headPitch = (float)Math.toRadians(avatar.xRot);
-        self.walkPhase = avatar.walkAnimationPos;
-        self.walkSpeed = avatar.walkAnimationSpeed;
-        self.crouching = avatar.isCrouching;
-        self.armPoseReady = false;
-        self.light = light;
-        self.overlay = overlay;
-        self.tint = tint;
-        self.pending = true;
+        body.pose.set(hostPose).translate(0, 1.501f, 0).scale(-pack.width, -pack.height, pack.width);
+        body.pose.normal(body.normal);
+        body.tick = mc.level.getGameTime() + (double)avatar.partialTick;
+        body.posX = avatar.x;
+        body.posY = avatar.y;
+        body.posZ = avatar.z;
+        body.bodyYaw = avatar.bodyRot;
+        body.scale = avatar.scale;
+        body.headYaw = (float)Math.toRadians(avatar.yRot);
+        body.headPitch = (float)Math.toRadians(avatar.xRot);
+        body.walkPhase = avatar.walkAnimationPos;
+        body.walkSpeed = avatar.walkAnimationSpeed;
+        body.crouching = avatar.isCrouching;
+        body.armPoseReady = false;
+        body.light = light;
+        body.overlay = overlay;
+        body.tint = tint;
+        self.pending.add(body);
+        self.lastBody = body;
         return true;
     }
 
     /** Copy the host's angles before equipment layers consume them. Never retain the shared model. */
     public static void captureArms(AvatarRenderState state, HumanoidModel<?> model) {
-        var self = active;
-        if (self == null || !self.pending || self.armPoseReady) return;
-        var player = Minecraft.getInstance().player;
-        if (player == null || state.id != player.getId()) return;
-        self.leftArm.set(model.leftArm.xRot, model.leftArm.yRot, model.leftArm.zRot);
-        self.rightArm.set(model.rightArm.xRot, model.rightArm.yRot, model.rightArm.zRot);
-        self.armPoseReady = true;
+        var body = active == null ? null : active.lastBody;
+        if (body == null || body.id != state.id) return;
+        body.leftArm.set(model.leftArm.xRot, model.leftArm.yRot, model.leftArm.zRot);
+        body.rightArm.set(model.rightArm.xRot, model.rightArm.yRot, model.rightArm.zRot);
+        body.armPoseReady = true;
+        active.lastBody = null;
     }
 
     private void draw(RenderLevelStageEvent.AfterOpaqueFeatures event) {
         collecting = false;
-        if (!pending) return;
-        pending = false;
-        var pack = variants.visible();
+        lastBody = null;
+        for (int i = 0; i < pending.size(); i++) {
+            var body = pending.get(i);
+            if (body instanceof RemoteAvatars.Entry entry) {
+                if (variants.others.resolve(entry.player) != entry) continue;
+                drawingRemote = true;
+                boolean success;
+                try {
+                    success = drawBody(event, entry, entry.model, entry.model.texture);
+                } catch (RuntimeException failed) {
+                    success = false;
+                } finally {
+                    drawingRemote = false;
+                }
+                if (success) entry.lastDraw = frame;
+                else variants.others.reject(entry);
+            } else if (drawBody(event, body, variants.visible(), variants.texture(variants.selected))) {
+                sessionBodyDrawn = variants.selected && variants.hasModel();
+            }
+        }
+        pending.clear();
+    }
+
+    private boolean drawBody(RenderLevelStageEvent.AfterOpaqueFeatures event, Body body, ModelPack pack, int texture) {
         var mc = Minecraft.getInstance();
         var target = mc.getMainRenderTarget();
         var depth = (GlTexture)target.getDepthTexture();
         var renderer = mc.gameRenderer;
         var fog = event.getLevelRenderState().cameraRenderState.fogData;
-        var inputs = new DrawInputs(new Matrix4f(event.getModelViewMatrix()), LEVEL_PROJECTION, pose, normal,
-            LIGHT0, LIGHT1, tint, light, overlay, fog.color, Math.min(fog.environmentalStart, fog.renderDistanceStart),
-            Math.min(fog.environmentalEnd, fog.renderDistanceEnd), 1, variants.texture(variants.selected),
+        var inputs = new DrawInputs(new Matrix4f(event.getModelViewMatrix()), LEVEL_PROJECTION, body.pose, body.normal,
+            LIGHT0, LIGHT1, body.tint, body.light, body.overlay, fog.color, Math.min(fog.environmentalStart, fog.renderDistanceStart),
+            Math.min(fog.environmentalEnd, fog.renderDistanceEnd), 1, texture,
             ((GlTexture)renderer.overlayTexture().getTextureView().texture()).glId(),
             ((GlTexture)renderer.levelLightmap().texture()).glId(), depth.glId(), target.width, target.height);
-        if (observer != null && observer.drawProbeBody(this, pipeline.mode, inputs, pack.width, pack.height)) return;
+        var probe = drawingRemote ? null : observer;
+        if (probe != null && probe.drawProbeBody(this, pipeline.mode, inputs, pack.width, pack.height)) return false;
         var driver = pack.driver;
-        var left = armPoseReady ? leftArm : null;
-        var right = armPoseReady ? rightArm : null;
-        boolean timed = observer != null && observer.startTiming(null);
+        var left = body.armPoseReady ? body.leftArm : null;
+        var right = body.armPoseReady ? body.rightArm : null;
+        boolean timed = probe != null && probe.startTiming(null);
         if (!driver.solved(frame)) {
-            pack.model.locals(driver.host, headYaw, headPitch, walkPhase, walkSpeed, crouching, left, right);
-            driver.solve(frame, tick, posX, posY, posZ, bodyYaw, scale * pack.width, scale * pack.height,
-                poseSource, physicalQueries, pack.palette, timed ? null : observer);
+            pack.model.locals(driver.host, body.headYaw, body.headPitch, body.walkPhase, body.walkSpeed, body.crouching, left, right);
+            driver.solve(frame, body.tick, body.posX, body.posY, body.posZ, body.bodyYaw, body.scale * pack.width, body.scale * pack.height,
+                drawingRemote ? null : poseSource, !drawingRemote && physicalQueries, pack.palette, timed ? null : probe);
         }
-        int gpuPalette = driver.palette();
-        if (!submit(pack.mesh, pack.palette, inputs, gpuPalette)) return;
-        sessionBodyDrawn = variants.selected && variants.hasModel();
-        if (observer != null) observer.drawn(null, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount);
+        if (!submit(pack.mesh, pack.palette, inputs, driver.palette())) return false;
+        if (probe != null) probe.drawn(null, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount);
+        return true;
     }
 
     private void arm(RenderArmEvent event) {
@@ -443,6 +510,7 @@ public final class PlayerModels {
             return true;
         } catch (IllegalStateException | IllegalArgumentException failure) {
             // A body may already have been suppressed. Do not replay a partially drawn pass.
+            if (drawingRemote) return false;
             boolean session = variants.hasModel() && variants.selected;
             reset();
             status = SkinStatus.FAILED;

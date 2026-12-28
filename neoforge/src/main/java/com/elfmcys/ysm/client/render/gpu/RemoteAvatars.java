@@ -1,0 +1,157 @@
+package com.elfmcys.ysm.client.render.gpu;
+
+import dev.engine_room.flywheel.api.skin.ClientSkins;
+import dev.engine_room.flywheel.api.skin.SkinAsset;
+import dev.engine_room.flywheel.api.skin.SkinRegistry;
+import dev.engine_room.flywheel.api.skin.SkinRemoteAvatarUpdate;
+import dev.engine_room.flywheel.api.skin.SkinUpdate;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.RemotePlayer;
+import net.minecraft.world.entity.Entity;
+
+/** Render-thread bindings to exact tracked entities. One serial CPU mailbox for all remote players. */
+final class RemoteAvatars {
+    // Match Flywheel's connection residency allowance, charging expanded geometry separately.
+    private static final long BUDGET = 64L << 20;
+    private final Map<UUID, Entry> entries = new HashMap<>();
+    private final LinkedHashMap<UUID, Entry> waiting = new LinkedHashMap<>();
+    private final SkinQueue<ModelPack.Prepared> bakes =
+        new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
+    private Entry working;
+    private long resident;
+    private boolean prune;
+
+    static final class Entry extends PlayerModels.Body {
+        final RemotePlayer player;
+        final SkinUpdate update;
+        final SkinAsset asset;
+        ModelPack model;
+        long bytes;
+        long lastDraw = -1;
+
+        Entry(RemotePlayer player, SkinUpdate update, SkinAsset asset) {
+            this.player = player;
+            this.update = update;
+            this.asset = asset;
+        }
+    }
+
+    private static RemotePlayer tracked(UUID id) {
+        var level = Minecraft.getInstance().level;
+        if (level != null && level.getEntity(id) instanceof RemotePlayer player
+            && !player.isRemoved() && player.level() == level && level.getEntity(player.getId()) == player)
+            return player;
+        return null;
+    }
+
+    Entry visible(UUID id) {
+        var entry = entries.get(id);
+        return entry != null && entry.model != null && entry.player == tracked(id) ? entry : null;
+    }
+
+    Entry resolve(Entity entity) {
+        if (!(entity instanceof RemotePlayer player)) return null;
+        var entry = visible(player.getUUID());
+        return entry != null && entry.player == player ? entry : null;
+    }
+
+    boolean hasModel() { return resident != 0; }
+
+    void clear(SkinUpdate update) {
+        var id = SkinRemoteAvatarUpdate.player(update.target());
+        if (id != null) remove(id);
+    }
+
+    void replace(SkinUpdate update, SkinAsset asset) {
+        var id = SkinRemoteAvatarUpdate.player(update.target());
+        if (id != null) remove(id);
+        var player = id == null ? null : tracked(id);
+        if (player == null || !asset.isAvatar() || waiting.size() + (working == null ? 0 : 1) >= SkinRegistry.PAGE) {
+            ClientSkins.rejectModel(update, asset);
+            return;
+        }
+        var entry = new Entry(player, update, asset);
+        entries.put(id, entry);
+        waiting.put(id, entry);
+    }
+
+    // Ticks may change tracking or replace an entity with the same numeric ID. Retire GL objects at Pre.
+    void trackingChanged() { prune = !entries.isEmpty(); }
+
+    void update(PlayerModels owner, boolean canUpload) {
+        if (prune) {
+            prune = false;
+            var it = entries.entrySet().iterator();
+            while (it.hasNext()) {
+                var slot = it.next();
+                if (tracked(slot.getKey()) == slot.getValue().player) continue;
+                release(slot.getKey(), slot.getValue());
+                it.remove();
+            }
+        }
+        if (!canUpload) return;
+        if (working == null) {
+            if (waiting.isEmpty()) return;
+            working = waiting.pollFirstEntry().getValue();
+            var asset = working.asset; // Never capture the player or world in a worker.
+            bakes.replace(() -> ModelPack.prepare(asset, false));
+        }
+        var entry = working;
+        if (entry.player != tracked(entry.player.getUUID())) {
+            remove(entry.player.getUUID());
+            return;
+        }
+        try {
+            if (!bakes.ready()) return;
+            try (var data = bakes.take()) {
+                long bytes = data.geometry().remoteBytes(data.image().getWidth(), data.image().getHeight());
+                if (bytes > BUDGET - resident) {
+                    reject(entry);
+                    return;
+                }
+                entry.model = owner.upload(data);
+                resident += bytes;
+                entry.bytes = bytes;
+                working = null;
+            }
+        } catch (RuntimeException failed) {
+            reject(entry);
+        }
+    }
+
+    void reject(Entry entry) {
+        var id = entry.player.getUUID();
+        if (entries.get(id) != entry) return;
+        remove(id);
+        ClientSkins.rejectModel(entry.update, entry.asset);
+    }
+
+    private void remove(UUID id) {
+        var entry = entries.remove(id);
+        if (entry != null) release(id, entry);
+    }
+
+    private void release(UUID id, Entry entry) {
+        waiting.remove(id);
+        if (entry == working) {
+            working = null;
+            bakes.clear();
+        }
+        if (entry.model != null) {
+            resident -= entry.bytes;
+            var model = entry.model;
+            entry.model = null;
+            model.close();
+        }
+    }
+
+    void disconnect() {
+        entries.forEach(this::release);
+        entries.clear();
+        prune = false;
+    }
+}

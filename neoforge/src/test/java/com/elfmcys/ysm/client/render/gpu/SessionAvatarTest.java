@@ -4,6 +4,8 @@ import dev.engine_room.flywheel.api.skin.SkinAsset;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import org.junit.jupiter.api.Test;
@@ -50,7 +52,7 @@ final class SessionAvatarTest {
     @Test
     void decodesBodyArmsAndPaletteWithoutATemplate() throws IOException {
         var model = avatar(COLOR);
-        try (var data = BakedAvatar.session(model)) {
+        try (var data = BakedAvatar.session(model, true)) {
             assertEquals(COLOR, model.palette().argb(0, 0));
             assertEquals(0.875f, data.width());
             assertEquals(1.25f, data.height());
@@ -64,6 +66,39 @@ final class SessionAvatarTest {
     }
 
     @Test
+    void remoteBodyOmitsFirstPersonArmsAndBudgetsMeshTextureAndPose() throws IOException {
+        try (var data = BakedAvatar.session(avatar(COLOR), false)) {
+            assertNull(data.left());
+            assertNull(data.right());
+            assertEquals(6, data.body().solidCount());
+            assertEquals(6 * 36 + 64 * 32 * 4 + 3 * 48 + 4 + 128 * 128, data.remoteBytes(64, 32));
+        }
+    }
+
+    @Test
+    void sharedDeliveryKeepsIndependentPlayerPosesAndVertexLifetimes() throws IOException {
+        var asset = avatar(COLOR);
+        var first = new PlayerModels.Body();
+        var second = new PlayerModels.Body();
+        first.leftArm.set(1, 2, 3);
+        first.headYaw = 0.5f;
+        second.headYaw = -0.25f;
+        var a = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
+        var b = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
+        try (var local = BakedAvatar.session(asset, true)) {
+            try (var other = BakedAvatar.session(asset, false)) {
+                other.body().locals(a, first.headYaw, 0, 0, 0, false, first.leftArm, first.rightArm);
+                local.body().locals(b, second.headYaw, 0, 0, 0, false, second.leftArm, second.rightArm);
+                assertEquals(0, second.leftArm.lengthSquared());
+                assertEquals(-0.5f, a.getFloat(4));
+                assertEquals(0.25f, b.getFloat(4));
+            }
+            assertEquals(6 * 36, local.body().vertices().remaining());
+            assertEquals(6 * 36, local.left().vertices().remaining());
+        }
+    }
+
+    @Test
     void revokeDuringBakeAndDisconnectBeforeAdoptionDisposeAllCpuBuffers() throws IOException {
         var workers = new ArrayDeque<Runnable>();
         var discarded = new ArrayList<BakedAvatar>();
@@ -73,10 +108,10 @@ final class SessionAvatarTest {
         });
         var first = avatar(COLOR);
         var second = avatar(0xff7ab3dc);
-        queue.replace(() -> BakedAvatar.session(first));
+        queue.replace(() -> BakedAvatar.session(first, true));
         assertFalse(queue.ready());
         queue.clear();
-        queue.replace(() -> BakedAvatar.session(second));
+        queue.replace(() -> BakedAvatar.session(second, false));
         assertFalse(queue.ready());
         workers.remove().run();
         assertFalse(queue.ready());
@@ -87,7 +122,7 @@ final class SessionAvatarTest {
         assertEquals(2, discarded.size());
         for (var data : discarded) {
             for (var model : new YsmModel[]{data.body(), data.left(), data.right()})
-                assertThrows(IllegalStateException.class, () -> model.vertices().get(0));
+                if (model != null) assertThrows(IllegalStateException.class, () -> model.vertices().get(0));
         }
     }
 }

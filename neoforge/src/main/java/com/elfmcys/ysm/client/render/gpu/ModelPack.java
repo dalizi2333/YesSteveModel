@@ -122,8 +122,8 @@ final class ModelPack implements AutoCloseable {
     }
 
     /** Worker only. The bounded avatar format carries no manifest, file references or physics. */
-    static Prepared prepare(SkinAsset asset) {
-        var geometry = BakedAvatar.session(asset);
+    static Prepared prepare(SkinAsset asset, boolean arms) {
+        var geometry = BakedAvatar.session(asset, arms);
         try {
             return new Prepared("@session", ClientSkins.image(asset.palette()), geometry, null, true);
         } catch (RuntimeException | Error failure) {

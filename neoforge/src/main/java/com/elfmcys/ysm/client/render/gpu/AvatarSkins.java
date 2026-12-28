@@ -9,10 +9,11 @@ import dev.engine_room.flywheel.api.skin.SkinUpdate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 
-/** Owns one connection's overlay or complete model. The local template is only borrowed. */
-final class AvatarSkins implements ClientSkins.AvatarReceiver {
+/** Owns one connection's avatar bindings. The local template is only borrowed. */
+final class AvatarSkins implements ClientSkins.RemoteAvatarReceiver {
     static final Identifier ADAPTER = Identifier.fromNamespaceAndPath("ysm", "avatar");
     static final Identifier ACTIVE = Identifier.fromNamespaceAndPath("ysm", "active");
+    final RemoteAvatars others = new RemoteAvatars();
     private final SkinTextures textures = new SkinTextures();
     private final SkinQueue<ModelPack.Prepared> bakes =
         new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
@@ -26,7 +27,10 @@ final class AvatarSkins implements ClientSkins.AvatarReceiver {
 
     @Override
     public void replace(SkinUpdate update) {
-        if (!ACTIVE.equals(update.target())) return;
+        if (!ACTIVE.equals(update.target())) {
+            others.clear(update);
+            return;
+        }
         clearSession();
         if (update.base() == null) return;
         if (template == null) pending = update;
@@ -35,13 +39,16 @@ final class AvatarSkins implements ClientSkins.AvatarReceiver {
 
     @Override
     public void replaceModel(SkinUpdate update, SkinAsset asset) {
-        if (!ACTIVE.equals(update.target()) || !asset.isAvatar())
-            throw new IllegalArgumentException("Expected an active avatar");
+        if (!ACTIVE.equals(update.target())) {
+            others.replace(update, asset);
+            return;
+        }
+        if (!asset.isAvatar()) throw new IllegalArgumentException("Expected an active avatar");
         // A superseded grant cannot stay visible while the next model is baking.
         clearSession();
         requested = asset;
         pending = update;
-        bakes.replace(() -> ModelPack.prepare(asset));
+        bakes.replace(() -> ModelPack.prepare(asset, true));
     }
 
     /** Frame start, after Flywheel has withdrawn revocations. No GL work on the worker. */
@@ -126,6 +133,7 @@ final class AvatarSkins implements ClientSkins.AvatarReceiver {
 
     @Override
     public void disconnect() {
+        others.disconnect();
         clearSession();
         template = null;
     }

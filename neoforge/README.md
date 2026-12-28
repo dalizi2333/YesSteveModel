@@ -1,10 +1,10 @@
-# NeoForge 26.1.2 本地玩家渲染实验
+# NeoForge 26.1.2 玩家渲染实验
 
 这个 Fork 在本目录单独构建客户端模组，支持本地 YSM 文件夹模型与 Flywheel-AIC 下发的内存会话模型。[通用模型库](../model/README.md)的源码随此模组编译打包，无需另装模型 JAR。根目录继续构建原来的 1.20 工程。这里的客户端没有加载上游的 Java 和 native 运行时，模型格式仍可能随上游变化。
 
 ## 试用
 
-在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ClientSkins.AvatarReceiver`、`SkinAvatarUpdate`、`HandTarget`、`PreviewSurface` 和 `GpuPose` 的配套 Flywheel-AIC 1.0.7 开发构建。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
+在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ClientSkins.RemoteAvatarReceiver`、`SkinRemoteAvatarUpdate`、`SkinAvatarUpdate`、`HandTarget`、`PreviewSurface` 和 `GpuPose` 的配套 Flywheel-AIC 1.0.7 开发构建。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
 
 1. 在实例内创建 UTF-8 文本文件 `config/yes_steve_model/active.txt`。填入一行 `@example` 可启用内置的 [CC0 Steve 示例](../src/main/resources/assets/ysm/builtin/misc/2_steve/ysm.json)。
 2. 试自己的模型时，将包含 `ysm.json` 的文件夹放到 `config/yes_steve_model/custom/`。例如文件位于 `custom/alex/ysm.json` 时，文本只填 `alex`。保留清单引用的相对路径。
@@ -15,7 +15,7 @@
 
 有本地或会话模型时输入 `/ysm_skins`，可在 **Local** 与 **Session** 间切换。没有本地模型时 Local 恢复原版。没有可用会话内容时右侧选项禁用。按钮只更改本地显示，不写入选择文件。关闭页面会释放卡片姿态与离屏目标。入场、悬停、退出悬停和焦点过渡由每张卡片的独立时钟控制。目前使用内置演示动作，未加载上游 Molang 或模型自带的完整 preview 动画图。
 
-两个实验通道共用 `ysm:avatar` 适配器、`ysm:active` 目标和递增的连接内版本号，仅替换本机玩家。协议尚未冻结。
+本机玩家的两个实验通道共用 `ysm:avatar` 适配器、`ysm:active` 目标和递增的连接内版本号。协议尚未冻结。
 
 - **完整模型**通过 `SkinAvatarUpdate` 接收 FWY1，包含受限的身体与手臂方块几何、骨架、缩放和基础色贴图，不要求本地模板。Flywheel 验证字节后，YSM 在后台展开模型并烘焙几何，帧首一次安装网格和贴图。协议不接受文件路径、脚本、物理配置或旧版 YSM 容器。TaCZ 使用的 FWS1 刚性部件包不适用于这个入口。
 - **RGB 外观**通过 `SkinUpdate` 接收与当前本地模板同尺寸的贴图，图标参数留空，单边最多 256 像素。复用本地网格及本地透明覆盖。换到其他本地模型时释放覆盖，重载同一模型会重新核对尺寸并恢复选择。
@@ -23,6 +23,16 @@
 有效的新版本自动选中 Session。完整模型驻留内存期间，本地选择和 F3 + T 重载只更新本地备选模型。被替换或撤销的会话模型立即退出绘制，在途结果完成后直接回收。安装失败会告知 Flywheel，交由服务端重新核对授权。撤销恢复当前本地模型或原版，断线释放本次连接的资源。模组不把远端模型、贴图或预览写入文件。此机制不防止运行中的客户端自行复制内容。
 
 联机验收时，可让两名玩家在相同绑定、不同授权下登录。获权端安装成功后 `PlayerModels.sessionModelActive()` 为真，`currentSkin()` 在会话模型可见时返回 `@session`。切到第三人称并在 `RenderFrameEvent.Post` 读取 `sessionBodyDrawn()` 可检查本帧是否成功提交身体。未获权端及撤销后的 `sessionRevision()` 应为零。仅由客户端状态无法证明服务端从未向未获权连接发包，还须核对发送与解码计数。
+
+### 按观察者显示其他玩家
+
+在 `ysm:avatar` 下，`ysm:player/<小写带连字符的 UUID>` 为观察者视野内的其他玩家指定 FWY1 身体。观察者 A 获权查看 B，不会改变 B 自己的外观选择。客户端只绑定当前世界正在跟踪的那个玩家对象。即使重入后 UUID 或实体编号相同，也要等新的授权更新。撤权、失去跟踪或断线时取消待安装任务，释放网格、姿态缓冲和贴图。每个身体独立采集宿主姿态并求解骨骼，不调用本机的姿态回调，不加载其第一人称手臂，也不进本机选择器。
+
+所有远端玩家共用一条串行烘焙队列，最多保留 Flywheel 一个注册表页的请求（含在途共 128 个），同一 UUID 仅保留最新请求。每帧最多上传一个远端身体。远端模型另设与 Flywheel 会话驻留预算等额的 64 MiB 显存估算额度，按顶点每个 36 字节、RGBA8 贴图、每骨骼三份 48 字节记录和一个 4 字节索引计费，调色板按每骨骼 128 字节且至少 128 个槽估算。额度不含驱动开销、着色器程序及公共绘制目标。排队或显存超额、接收时找不到对应玩家、模型安装或提交失败都会向 Flywheel 报告该版本，由服务器重查并决定重试。
+
+验收时让 A 用第一人称看向 B，在 A 的 `RenderFrameEvent.Post` 检查 `PlayerModels.remoteModelActive(B的UUID)`、`remoteRevision(B的UUID)` 和 `remoteBodyDrawn(B的UUID)`。最后一项仅表示该帧成功提交过 B 的身体。未获权、撤权及离开跟踪范围后应依次返回 `false`、`0`、`false`。同时检查本机的 `sessionRevision()` 与 `currentSkin()` 未因 B 而改变。
+
+### 本机模型接口与开发样例
 
 在已有 `marigold_chain` 开发样例的独立配置中，使用 `runProbe -PprobeSkin=marigold_chain -PprobeSession=true -PprobePose=compute`。内置服务器对测试资源做配色替换并下发，随后发送过期撤销。探针核对双卡片复用、重载和手臂绘制，成功标志为 `YSM_SESSION_PREVIEW_PASS` 和 `YSM_GPU_PROBE_PASS`。该测试夹具不随 JAR 分发。
 
@@ -32,12 +42,12 @@
 
 ## 渲染范围
 
-- 第三人称只替换本地玩家站立和潜行时的身体。头部、步态和潜行由基础姿态驱动，手臂可读取宿主装备层使用的旋转。手持物、装备和名牌继续由原版绘制，非标准比例的模型可能与装备错位。
+- 世界内替换本机玩家和获准显示的其他玩家站立和潜行时的身体。头部、步态和潜行由基础姿态驱动，手臂可读取宿主装备层使用的旋转。手持物、装备和名牌继续由原版绘制，非标准比例的模型可能与装备错位。
 - 第一人称按 `LeftArm` 和 `RightArm` 子树分别替换宿主请求绘制的手臂。缺少对应子树时保留该侧原版手臂。手持物沿用原版的显示规则。
 - 加载时烘焙带骨骼索引的静态顶点，使用 Flywheel 的缓冲区和目标绑定。第三人称优先用 Flywheel 的 `GpuPose` 计算骨骼层级和法线矩阵，由顶点着色器变换位置和法线。CPU 仍负责读取宿主动作和生成每根骨骼的局部旋转。第一人称沿用加载时生成的手臂静态姿态。渲染器接入了 Flywheel 的手部目标和会话贴图。绘制通道仍独立，未合并不同玩家的 draw。
 - 完全透明的像素被丢弃，不透明像素写入深度。半透明像素在单次模型绘制内使用加权混合顺序无关透明（WBOIT），与主目标共享深度。它近似合成同一模型内重叠的半透明面，无法统一排序水面、粒子和其他实体。
 - 需要 OpenGL 3.3 和独立混合能力（OpenGL 4.0 或 `ARB_draw_buffers_blend`）。检测到外部光影包、目标不兼容或硬件能力不足时保留原版。
-- 尚未迁入 YSM 动画控制器、Molang、上游完整物理、换装界面、联机同步、远端玩家、容器和加密模型。当前只采样基础色与 alpha，未接入 PBR 通道。
+- 尚未迁入 YSM 动画控制器、Molang、上游完整物理、换装界面、上游联机同步协议、容器和加密模型。当前只采样基础色与 alpha，未接入 PBR 通道。
 
 ## 跟随上游的边界
 
@@ -122,7 +132,7 @@ final class PoseInput implements PlayerModels.PoseSource {
 
 - `bone` 是区分大小写的唯一骨骼名。每节独立配置，父子关系取自主模型。用子骨骼的枢轴作为上节 `tip` 即可连成链。末端为静止时 Bedrock 模型的绝对坐标，单位与 pivot 相同，每格 16 单位。末端不能和本节枢轴重合。
 - `limit` 为偏离初始方向的最大半角（0.01 至 80 度）。`stiffness` 为回复系数（0 至 10000 s⁻²），`drag` 为阻尼系数（0 至 1000 s⁻¹），`gravity` 为向下加速度（0 至 1000 格/s²）。配置无效时拒绝换肤。
-- 当前求解器保留末端位置和速度，按游戏时间、角色平移、转身和父级姿态更新。暂停时冻结，重新加载、长时间未绘制或瞬移后重置。仅做定长与锥角约束，不处理碰撞、关节扭转或服务端物理。该适配器只提交本地玩家。Flywheel 的 `solveBatch` 可合并同一骨架的多个角色，本模块尚未接入远端玩家。
+- 当前求解器保留末端位置和速度，按游戏时间、角色平移、转身和父级姿态更新。暂停时冻结，重新加载、长时间未绘制或瞬移后重置。仅做定长与锥角约束，不处理碰撞、关节扭转或服务端物理。物理配置仅适用于本机文件夹模型。远端 FWY1 身体逐个求解，尚未使用 Flywheel 的 `solveBatch` 合并同一骨架的多个角色。
 
 ## 构建和验证
 

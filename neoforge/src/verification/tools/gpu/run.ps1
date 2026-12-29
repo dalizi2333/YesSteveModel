@@ -22,7 +22,7 @@ $manifest = "$build/tmp/createMinecraftArtifacts/nfrt_artifact_manifest.properti
 $runtime = 'net.neoforged:bus', 'net.neoforged.fancymodloader:loader', 'net.neoforged:neoforge:26.1.2.126:universal',
     'net.neoforged:mergetool:2.0.7:api',
     'org.lwjgl:lwjgl:3.4.1', 'org.lwjgl:lwjgl-glfw:3.4.1', 'org.lwjgl:lwjgl-opengl:3.4.1', 'org.joml:joml:1.10.8',
-    'com.mojang:logging', 'com.mojang:jtracy', 'org.slf4j:slf4j-api', 'org.apache.logging.log4j:log4j-api',
+    'com.mojang:brigadier', 'com.mojang:logging', 'com.mojang:jtracy', 'org.slf4j:slf4j-api', 'org.apache.logging.log4j:log4j-api',
     'org.apache.logging.log4j:log4j-core', 'org.apache.logging.log4j:log4j-slf4j2-impl',
     'com.google.guava:guava', 'com.google.guava:failureaccess', 'org.apache.commons:commons-lang3',
     'it.unimi.dsi:fastutil:8.5.18', 'com.google.code.gson:gson:2.13.2'
@@ -40,7 +40,7 @@ $jars = @(
 $sources = @(
     "$PSScriptRoot/RenderProbe.java"
     "$PSScriptRoot/PhysicsProbe.java"
-    foreach ($name in 'DrawInputs', 'StaticMesh', 'BoneProgram', 'BonePipeline') {
+    foreach ($name in 'DrawInputs', 'StaticMesh', 'BoneProgram', 'BonePipeline', 'AvatarProduct') {
         Join-Path $src "$name.java"
     }
 )

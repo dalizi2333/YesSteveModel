@@ -1,15 +1,25 @@
 # NeoForge 26.1.2 玩家渲染实验
 
-这个 Fork 在本目录单独构建客户端模组，支持本地 YSM 文件夹模型与 Flywheel-AIC 下发的内存会话模型。[通用模型库](../model/README.md)的源码随此模组编译打包，无需另装模型 JAR。根目录继续构建原来的 1.20 工程。这里的客户端没有加载上游的 Java 和 native 运行时，模型格式仍可能随上游变化。
+这个 Fork 在本目录单独构建 26.1.2 模组，支持本地 YSM 文件夹模型与 Flywheel-AIC 下发的内存会话模型。[通用模型库](../model/README.md)的源码随此模组编译打包，无需另装模型 JAR。根目录继续构建原来的 1.20 工程。这里的客户端没有加载上游的 Java 和 native 运行时，模型格式仍可能随上游变化。
 
 ## 试用
 
-在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ClientSkins.RemoteAvatarReceiver`、`SkinRemoteAvatarUpdate`、`SkinAvatarUpdate`、`HandTarget`、`PreviewSurface` 和 `GpuPose` 的配套 Flywheel-AIC 1.0.7 开发构建。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
+在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ClientSkins.RemoteAvatarReceiver`、`SkinRemoteAvatarUpdate`、`SkinAvatarUpdate`、`HandTarget`、`PreviewSurface`、`GpuPose`、`SkinPass`、`PackIndex`、`RenderAssets` 和 `ServerAssetPacks` 的[配套 Flywheel-AIC 1.0.7 开发构建](https://github.com/dalizi2333/Flywheel-AIC/commit/f89e8cdf60c999cb57d83f28bc727f9aa0ec307e)。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
 
 1. 在实例内创建 UTF-8 文本文件 `config/yes_steve_model/active.txt`。填入一行 `@example` 可启用内置的 [CC0 Steve 示例](../src/main/resources/assets/ysm/builtin/misc/2_steve/ysm.json)。
 2. 试自己的模型时，将包含 `ysm.json` 的文件夹放到 `config/yes_steve_model/custom/`。例如文件位于 `custom/alex/ysm.json` 时，文本只填 `alex`。保留清单引用的相对路径。
 3. 进世界后输入 `/ysm_skin alex` 即可试穿该文件夹的模型。输入 `/ysm_skin @example` 切到内置示例，单独输入 `/ysm_skin` 恢复原版。用 F5 查看不同视角。这些命令只影响本机玩家，未向服务器发送皮肤。
 4. 用 F3 + T 重读当前选择。命令成功后会在这次连接中覆盖 `active.txt`，不会写回文件。断线重新进入后按文件选择，没有文件或内容留空时使用原版。
+
+### 本地编译与服务器输入
+
+资源重载的准备阶段扫描内置示例和 `custom/<名字>/ysm.json`，以整个明文目录作为依赖集合。配套 Flywheel-AIC 的 `.cache/flywheel-aic/ysm_local.sqlite` 保存可重建的产物。命中时不重读 JSON 语义或烘焙顶点，只在后台读取选中的模型。基础色可配对使用同尺寸的 `normal` 和 `specular` PNG。可在选中此类模型后运行 `runProbe -PprobePose=compute -PprobePbr=true`，检查新进程和资源重载的 `YSM local render index`、`YSM_LOCAL_PBR_PASS` 和身体、手臂的实际绘制。
+
+网格和纹理由 Flywheel-AIC 的渲染资产池按需持有。上传后释放临时顶点和像素。角色独立持有姿态、碰撞历史与动画时间，同一远端模型可共用静态上传。YSM 仍管理选择、动作、局部姿态和必要的骨架后备信息。重建资源时从有效来源重新申请。会话包不能送进本地编译器。本地 SQLite 编译库与服务端授权库各自独立，桌面应用仍直接读文件。可选目录编译失败时，整批变更回滚，仍可使用本轮已经核对过的旧产物。
+
+服主可将本 JAR 和配套 Flywheel-AIC 一起装到 26.1.2 独立服务器，在启用的数据包中提供 `data/<命名空间>/flywheel/ysm/<名字>/ysm.json`。服务器只注册[服务端编译器](src/main/java/com/elfmcys/ysm/server/AvatarCompiler.java)，不会创建客户端渲染器。输入为 spec 2 的 `files.player.model.main`、`arm` 及单套 `texture`，使用 Bedrock 1.12.0 方块和单独面 UV。可选法线及高光必须成对。可选 `flywheel.physics.json` 和 `flywheel.motion.json` 限于 FWY2 受限数据。完整 `files.player.physics`、任意脚本和控制器不在网络编译范围。未编译的模型不会自动获得简化版本。
+
+启动或全服重载后，可在服务器本地用 Flywheel-AIC 管理工具的 `catalog` 查询产物，再按明确的版本和摘要调用 `equip-index`。重建缓存不创建授权，也不会改变既有绑定。只使用已经打包的角色时，服务端无需安装这个编译器。
 
 ### 会话外观与选择器
 
@@ -148,7 +158,7 @@ final class PoseInput implements PlayerModels.PoseSource {
 
 ## 构建和验证
 
-从仓库根目录进入本目录运行。默认从同级的 `Flywheel-gpu-item-vertices/neoforge/build/libs/` 读取 `flywheel-neoforge-1.0.7-mc26.1.jar`，也可以给每条命令传入 `-PflywheelJar` 指向自己的构建。编译需要带 `dev.engine_room.flywheel.backend.pose.GpuPose` 和 `assets/flywheel/pose/solve.comp` 的 Flywheel 实验构建。
+从仓库根目录进入本目录运行。默认从同级的 `Flywheel-gpu-item-vertices/neoforge/build/libs/` 读取 `flywheel-neoforge-1.0.7-mc26.1.jar`，也可以给每条命令传入 `-PflywheelJar` 指向自己的构建。编译需要带上述资产和绘制接口、`dev.engine_room.flywheel.backend.pose.GpuPose` 和 `assets/flywheel/pose/solve.comp` 的 Flywheel 实验构建。
 
 ```powershell
 Set-Location neoforge
@@ -163,4 +173,4 @@ $flywheel = (Resolve-Path '../../Flywheel-gpu-item-vertices/neoforge/build/libs/
 - `runProbe` 使用独立目录 `run/probe`，缺少选择文件时填入 `@example`。它新建随机命名的平坦世界，检查第三人称全身绘制，重载资源后检查第一人称空右手。每个视角连续检查 60 帧绘制提交、手中物品和 GL 错误，保存两张 PNG，成功后输出 `YSM_GPU_PROBE_PASS` 并退出。检查截图时应看到第三人称副手的雕刻南瓜和第一人称副手的灯笼。测试会保留世界与截图，未做帧时间基准。
 - 可选的 `runProbe -PprobeSkin=alex` 会先故意请求一个不存在的目录，检查失败时逐帧保留旧模型，再用客户端命令替换另一个排队请求。目标文件夹须位于测试实例的 `custom/`，与初始皮肤不同，且包含右臂。此模式下第三人称空手拍正面和背面，重载后拍第一人称。控制台应有预期的目录缺失错误、`YSM_SKIN_SWITCH_PASS` 和 `YSM_GPU_PROBE_PASS`。
 - 加 `-PprobePose=compute` 强制验收 GPU 路径，发生回退即失败。加 `-PprobePose=cpu` 验收 CPU 路径。测试端逐帧读回 GPU 骨骼矩阵缓冲，检查刚性矩阵和尾端枢轴坐标与 Java 参考值的最大绝对误差不超过 0.0001，带物理历史的矩阵元素误差不超过 0.0005，并核对每根骨骼的附加属性。`runProbe -PprobeSkin=marigold_spring -PprobePose=compute` 还会给玩家一次横向速度，检查实际位移、三节尾巴与刚性姿态的偏移，输出 `YSM_MOTION_PASS`。使用 `-PprobeSkin=marigold_chain` 可测上述清单模式，额外注入非均匀缩放并核对尾端挂点与头部默认挂点。查找 `YSM_POSE_PASS` 查看各视角的结果。
-- Windows x64 上可运行 [独立像素测试](src/verification/tools/gpu/run.ps1)，用 `-FlywheelRoot` 指向已构建的 Flywheel 26.1.2 源码树，分别传 `-Context 33` 和 `-Context 41`。测试用隐藏的 OpenGL 窗口检查骨骼变换、透明度分组、半透明顺序、深度遮挡、绑定恢复和缓冲区释放。
+- Windows x64 上可运行 [独立像素测试](src/verification/tools/gpu/run.ps1)，用 `-FlywheelRoot` 指向已构建的 Flywheel 26.1.2 源码树，分别传 `-Context 33 -Palette ssbo`、`-Context 41 -Palette ubo` 和 `-Context 43 -Palette ssbo`。SSBO 对照额外运行 `YSM_GROUP_PASS`，用两份不同的骨骼缓冲交换顺序，比较逐个和分组提交时的颜色、深度及 OpenGL 绑定。测试用隐藏的 OpenGL 窗口检查骨骼变换、透明度分组、半透明顺序、深度遮挡、绑定恢复和缓冲区释放。

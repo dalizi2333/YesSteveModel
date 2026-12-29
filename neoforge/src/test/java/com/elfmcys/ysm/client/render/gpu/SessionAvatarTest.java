@@ -3,6 +3,7 @@ package com.elfmcys.ysm.client.render.gpu;
 import dev.engine_room.flywheel.api.skin.SkinAsset;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import dev.engine_room.flywheel.api.asset.RenderAssets;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -123,34 +124,34 @@ final class SessionAvatarTest {
     void oneUploadSurvivesUntilTheLastIndependentRemotePoseIsReleased() throws IOException {
         var released = new ArrayList<YsmModel>();
         try (var data = BakedAvatar.session(avatar(COLOR), false)) {
-            var shared = new SharedBody<>(data.body(), data.staticBytes(64, 32),
-                data.poseBytes(BonePalette.SSBO), released::add);
-            long resident = shared.staticBytes + shared.poseBytes;
-            shared.retain();
-            resident += shared.poseBytes;
-            assertEquals(2, shared.references);
-            var first = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
-            var second = ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder());
-            shared.data.locals(first, 0.5f, 0, 0, 0, false, null, null);
-            shared.data.locals(second, -0.25f, 0, 0, 0, false, null, null);
+            var pool = new RenderAssets<String, YsmModel>(64L << 20, released::add);
+            long gpuBytes = data.staticBytes(64, 32), poseBytes = data.poseBytes(BonePalette.SSBO);
+            var one = pool.acquire("a", gpuBytes, data::body, poseBytes,
+                gpu -> ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder()), ignored -> {});
+            var two = pool.share("a", poseBytes,
+                gpu -> ByteBuffer.allocateDirect(PoseRig.STRIDE).order(ByteOrder.nativeOrder()), ignored -> {});
+            var shared = one.asset();
+            assertEquals(2, shared.references());
+            var first = one.state();
+            var second = two.state();
+            one.gpu().locals(first, 0.5f, 0, 0, 0, false, null, null);
+            two.gpu().locals(second, -0.25f, 0, 0, 0, false, null, null);
             assertEquals(-0.5f, first.getFloat(4));
             assertEquals(0.25f, second.getFloat(4));
-            resident -= shared.releaseBytes();
-            shared.release();
-            assertEquals(1, shared.references);
+            one.close();
+            assertEquals(1, shared.references());
             assertTrue(released.isEmpty());
-            assertEquals(shared.staticBytes + shared.poseBytes, resident);
-            // A failed third pose rolls back its retain without invalidating the survivor.
-            shared.retain();
-            shared.release();
+            assertEquals(gpuBytes + poseBytes, pool.bytes());
+            assertThrows(IllegalStateException.class, () -> pool.share("a", poseBytes, gpu -> {
+                throw new IllegalStateException("failed pose");
+            }, ignored -> {}));
             assertTrue(released.isEmpty());
-            resident -= shared.releaseBytes();
-            shared.release();
-            assertEquals(0, resident);
-            assertEquals(0, shared.references);
+            two.close();
+            assertEquals(0, pool.bytes());
+            assertEquals(0, shared.references());
             assertEquals(java.util.List.of(data.body()), released);
-            assertThrows(IllegalStateException.class, shared::retain);
-            assertThrows(IllegalStateException.class, shared::release);
+            assertThrows(IllegalStateException.class, shared::gpu);
+            assertThrows(IllegalStateException.class, one::state);
         }
     }
 

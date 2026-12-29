@@ -104,6 +104,7 @@ public final class RenderProbe {
                 checkBones(pipeline, inputs);
                 checkTransparency(pipeline, inputs);
                 checkMaterials(pipeline, inputs);
+                if (mode == BonePalette.SSBO) checkGroup(pipeline, inputs);
             }
         } finally {
             glDeleteSamplers(hostSampler);
@@ -186,6 +187,60 @@ public final class RenderProbe {
             draw(pipeline, mesh, inputs);
             pixel("vacated", CENTER, 0, 0, 0, 0);
             pixel("translated blue, opaque ignores bone alpha", CENTER + SIZE / 4, 0, 0, 1, 1);
+        }
+    }
+
+    private void checkGroup(BonePipeline pipeline, DrawInputs inputs) {
+        int[] palettes = new int[2];
+        int saved = glGetInteger(GL_COPY_WRITE_BUFFER_BINDING);
+        glGenBuffers(palettes);
+        try (var opaque = mesh(1, WHITE); var translucent = mesh(0, RED, BLUE)) {
+            try {
+                for (int i = 0; i < palettes.length; i++) {
+                    // Distinct SSBOs move and tint the *same* mesh to opposite sides of the FBO.
+                    bone(i == 0 ? 0xff0000ff : 0xffff0000, i == 0 ? -.5f : .5f, true);
+                    glBindBuffer(GL_COPY_WRITE_BUFFER, palettes[i]);
+                    glBufferData(GL_COPY_WRITE_BUFFER, bones, GL_STATIC_DRAW);
+                }
+            } finally {
+                glBindBuffer(GL_COPY_WRITE_BUFFER, saved);
+            }
+            var actors = new DrawInputs[]{inputs, inputs};
+            var expected = new int[SIZE * SIZE];
+            var expectedDepth = new float[SIZE * SIZE];
+            var actual = new int[SIZE * SIZE];
+            var actualDepth = new float[SIZE * SIZE];
+            for (var selected : new StaticMesh[]{opaque, translucent}) {
+                for (int round = 0; round < 2; round++) {
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                    int[] before = state();
+                    for (int palette : palettes) pipeline.draw(selected, bones, inputs, palette);
+                    glReadPixels(0, 0, SIZE, SIZE, GL_RGBA, GL_UNSIGNED_BYTE, expected);
+                    glReadPixels(0, 0, SIZE, SIZE, GL_DEPTH_COMPONENT, GL_FLOAT, expectedDepth);
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                    pipeline.drawGroup(selected, actors, palettes);
+                    glReadPixels(0, 0, SIZE, SIZE, GL_RGBA, GL_UNSIGNED_BYTE, actual);
+                    glReadPixels(0, 0, SIZE, SIZE, GL_DEPTH_COMPONENT, GL_FLOAT, actualDepth);
+                    if (!Arrays.equals(before, state()) || !Arrays.equals(expected, actual)
+                            || !Arrays.equals(expectedDepth, actualDepth))
+                        throw new AssertionError("Group changed host pixels, depth or GL bindings");
+                    int left = actual[CENTER * SIZE + CENTER / 2];
+                    int right = actual[CENTER * SIZE + CENTER * 3 / 2];
+                    if (left == 0 || right == 0 || left == right || actual[CENTER * SIZE + CENTER] != 0)
+                        throw new AssertionError("Missing, shared or stale actor palette");
+                    if (selected == opaque) {
+                        pixel("group left", CENTER / 2, 1, 0, 0, 1);
+                        pixel("group right", CENTER * 3 / 2, 0, 0, 1, 1);
+                    }
+                    checkError("independent group palettes");
+                    int swap = palettes[0];
+                    palettes[0] = palettes[1];
+                    palettes[1] = swap;
+                }
+            }
+            System.out.println("YSM_GROUP_PASS actors=2 distinctPalettes=true opaque=true oit=true orders=2");
+        } finally {
+            glDeleteBuffers(palettes);
         }
     }
 

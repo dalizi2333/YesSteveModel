@@ -52,6 +52,10 @@ final class StaticMesh implements AutoCloseable {
         return vertices.size();
     }
 
+    int vertexArray() {
+        return vao;
+    }
+
     void bind() {
         glBindVertexArray(vao);
     }

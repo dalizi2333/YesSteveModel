@@ -14,6 +14,7 @@
 
 | 仓库内范围 | 上游项目 | 许可证 | 快照说明 | 随包许可证 |
 |---|---|---|---|---|
+| `neoforge/.../ysm/server/AvatarCompiler.java` | [Flywheel-AIC PackAvatar](https://github.com/dalizi2333/Flywheel-AIC/blob/8c67484f8febf57f064afea5b4adbf3c2575d6ce/tools/asset-service/PackAvatar.java) | MIT | 改为服务端数据包输入，保留 FWY1/FWY2 编码约束 | `META-INF/licenses/flywheel-aic` |
 | `com/elfmcys/ysm/lib/concentus` | [Concentus](https://github.com/lostromb/concentus) | BSD-style Opus/Concentus terms | 无法从当前源码证明确切 revision | `licenses/concentus` |
 | `com/elfmcys/ysm/lib/gagravarr` | [VorbisJava / Gagravarr](https://github.com/Gagravarr/VorbisJava) | Apache-2.0 | 无法从当前源码证明确切 revision | `licenses/vorbis-java-core` |
 | `com/elfmcys/ysm/geckolib3` | [GeckoLib](https://github.com/bernie-g/geckolib) | MIT | 包含本项目修改；无法从当前源码证明确切 revision | `licenses/geckolib` |

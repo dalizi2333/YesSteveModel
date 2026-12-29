@@ -6,19 +6,19 @@ license = "Apache-2.0"
 modId = "ysm"
 version = "${mod_version}"
 displayName = "Yes Steve Model (Flywheel development build)"
-description = "Experimental client-side model rendering for NeoForge 26.1.2."
+description = "Experimental player rendering and optional server-side avatar compilation for NeoForge 26.1.2."
 
 [[dependencies.ysm]]
 modId = "minecraft"
 type = "required"
 versionRange = "[26.1.2]"
-side = "CLIENT"
+side = "BOTH"
 
 [[dependencies.ysm]]
 modId = "neoforge"
 type = "required"
 versionRange = "[${neoforge_version},)"
-side = "CLIENT"
+side = "BOTH"
 
 [[dependencies.ysm]]
 modId = "flywheel"

@@ -152,6 +152,8 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
     private ByteBuffer readback;
     private boolean[] simulated = new boolean[0];
     private boolean identified;
+    private final boolean requirePbr = Boolean.getBoolean("ysm.gpu.requirePbr");
+    private int pbrFrames;
     private int computeDraws;
     private int springs;
     private float maxRigidError;
@@ -191,6 +193,12 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
 
     @Override
     public boolean drawProbeBody(PlayerModels host, BonePalette mode, DrawInputs d, float width, float height) {
+        if (requirePbr && measuring && !arm && (switchTo.isEmpty() || switchStage >= 3)) {
+            if (!d.pbr() || d.normalTexture() == d.specularTexture() || d.baseTexture() == d.normalTexture()
+                || d.baseTexture() == d.specularTexture() || !glIsTexture(d.normalTexture()) || !glIsTexture(d.specularTexture()))
+                throw new IllegalStateException("Expected distinct live base, normal and specular textures");
+            pbrFrames++;
+        }
         if (legacy == null || switchStage < 3 || arm) return false;
         boolean verify = measuring && !startTiming(null);
         float angle = .25f * (float)Math.sin(frames * .1);
@@ -384,6 +392,10 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
                 finished = true;
                 restore(mc);
                 mc.disconnectWithSavingScreen();
+                if (requirePbr) {
+                    if (pbrFrames < FRAMES) throw new IllegalStateException("PBR not active throughout body measurement");
+                    LOGGER.info("YSM_LOCAL_PBR_PASS bodyFrames={}", pbrFrames);
+                }
                 LOGGER.info("YSM_GPU_PROBE_PASS bodyFrames={} rightArmFrames={} world={}", FRAMES, frames, world);
                 mc.stop();
                 return;

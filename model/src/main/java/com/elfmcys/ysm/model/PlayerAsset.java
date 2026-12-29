@@ -22,6 +22,17 @@ public record PlayerAsset(String bodyJson, byte[] arms, byte[] png, float widthS
 
     /** Only use the supplied class for an explicitly selected packaged example. */
     public static PlayerAsset load(Path root, Class<?> exampleOwner) throws IOException {
+        return load(root, exampleOwner, false).asset();
+    }
+
+    /** Optional paired maps for a renderer that understands the local LabPBR texture set. */
+    public record Surface(PlayerAsset asset, byte[] normal, byte[] specular) {}
+
+    public static Surface loadSurface(Path root, Class<?> exampleOwner) throws IOException {
+        return load(root, exampleOwner, true);
+    }
+
+    private static Surface load(Path root, Class<?> exampleOwner, boolean maps) throws IOException {
         if (root != null) root = root.toRealPath();
         JsonObject manifest = JsonParser.parseString(new String(read(root, exampleOwner, "ysm.json", MAX_JSON),
             StandardCharsets.UTF_8)).getAsJsonObject();
@@ -35,11 +46,7 @@ public record PlayerAsset(String bodyJson, byte[] arms, byte[] png, float widthS
         var skin = player.getAsJsonArray("texture").get(0);
         String diffuse = (skin.isJsonObject() ? skin.getAsJsonObject().get("uv") : skin).getAsString();
         byte[] png = read(root, exampleOwner, diffuse, MAX_IMAGE);
-        var header = ByteBuffer.wrap(png);
-        if (png.length < 33 || header.getInt(0) != PNG || header.getInt(4) != 0x0d0a1a0a
-            || header.getInt(8) != 13 || header.getInt(12) != 0x49484452 || header.getInt(16) < 1
-            || header.getInt(20) < 1 || header.getInt(16) > 4096 || header.getInt(20) > 4096)
-            throw new IOException("Expected a PNG texture up to 4096 x 4096");
+        var header = header(png);
         String bodyJson = new String(read(root, exampleOwner, geometry, MAX_JSON), StandardCharsets.UTF_8);
         JsonObject physics = null;
         boolean fromManifest = player.has("physics");
@@ -53,7 +60,24 @@ public record PlayerAsset(String bodyJson, byte[] arms, byte[] png, float widthS
             physics = JsonParser.parseString(new String(read(root, exampleOwner, "flywheel.physics.json", 64 << 10),
                 StandardCharsets.UTF_8)).getAsJsonObject();
         }
-        return new PlayerAsset(bodyJson, arms, png, width, height, physics, fromManifest);
+        var asset = new PlayerAsset(bodyJson, arms, png, width, height, physics, fromManifest);
+        if (!maps || !skin.isJsonObject()) return new Surface(asset, null, null);
+        var set = skin.getAsJsonObject();
+        if (!set.has("normal") || !set.has("specular")) return new Surface(asset, null, null);
+        var normal = read(root, exampleOwner, set.get("normal").getAsString(), MAX_IMAGE);
+        var specular = read(root, exampleOwner, set.get("specular").getAsString(), MAX_IMAGE);
+        if (header(normal).getLong(16) != header.getLong(16) || header(specular).getLong(16) != header.getLong(16))
+            throw new IOException("Expected matching LabPBR texture dimensions");
+        return new Surface(asset, normal, specular);
+    }
+
+    private static ByteBuffer header(byte[] png) throws IOException {
+        var header = ByteBuffer.wrap(png);
+        if (png.length < 33 || header.getInt(0) != PNG || header.getInt(4) != 0x0d0a1a0a
+            || header.getInt(8) != 13 || header.getInt(12) != 0x49484452 || header.getInt(16) < 1
+            || header.getInt(20) < 1 || header.getInt(16) > 4096 || header.getInt(20) > 4096)
+            throw new IOException("Expected a PNG texture up to 4096 x 4096");
+        return header;
     }
 
     private static float scale(JsonObject properties, String field) throws IOException {

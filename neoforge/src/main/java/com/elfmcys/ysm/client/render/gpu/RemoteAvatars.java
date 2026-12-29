@@ -1,5 +1,6 @@
 package com.elfmcys.ysm.client.render.gpu;
 
+import dev.engine_room.flywheel.api.asset.RenderAssets;
 import dev.engine_room.flywheel.api.skin.ClientSkins;
 import dev.engine_room.flywheel.api.skin.SkinAsset;
 import dev.engine_room.flywheel.api.skin.SkinRegistry;
@@ -18,7 +19,7 @@ final class RemoteAvatars {
     // Match Flywheel's connection residency allowance, charging expanded geometry separately.
     private static final long BUDGET = 64L << 20;
     private final Map<UUID, Entry> entries = new HashMap<>();
-    private final Map<String, SharedBody<ModelPack.Body>> uploads = new HashMap<>();
+    private final RenderAssets<String, ModelPack.Body> uploads = new RenderAssets<>(BUDGET, ModelPack.Body::close);
     private final LinkedHashMap<UUID, Entry> waiting = new LinkedHashMap<>();
     private final SkinQueue<ModelPack.Prepared> bakes =
         new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
@@ -26,7 +27,6 @@ final class RemoteAvatars {
     // Only the single in-flight bake may have a bridge. While it does, entries still points
     // to the authorized old body, and working owns just the incoming replacement.
     private AvatarSwapWindow bridge;
-    private long resident;
     private boolean prune;
 
     static final class Entry extends PlayerModels.Body {
@@ -62,7 +62,7 @@ final class RemoteAvatars {
         return entry != null && entry.player == player ? entry : null;
     }
 
-    boolean hasModel() { return resident != 0; }
+    boolean hasModel() { return uploads.instances() != 0; }
 
     // Terrain can take the remainder of the time budget. Decide before vanilla is suppressed.
     void beforeBodies() {
@@ -79,7 +79,7 @@ final class RemoteAvatars {
         var previous = entries.get(id);
         if (previous == null || previous.model == null || previous.update.revision() != previousRevision
             || previous.player != tracked(id) || !asset.isAvatar() || working != null || !waiting.isEmpty()
-            || uploads.containsKey(asset.digest()) || System.nanoTime() - deadline >= 0) {
+            || uploads.find(asset.digest()) != null || System.nanoTime() - deadline >= 0) {
             replace(update, asset);
             return;
         }
@@ -134,14 +134,13 @@ final class RemoteAvatars {
         try {
             var asset = entry.asset;
             if (working == null) {
-                var shared = uploads.get(asset.digest());
+                var shared = uploads.find(asset.digest());
                 if (shared != null) {
-                    if (shared.poseBytes > BUDGET - resident || owner.paletteMode(true) != shared.data.mode()) {
+                    if (!uploads.fits(shared.poseBytes()) || owner.paletteMode(true) != shared.mode()) {
                         reject(entry);
                         return;
                     }
-                    entry.model = new ModelPack(shared);
-                    resident += shared.poseBytes;
+                    entry.model = ModelPack.share(uploads, asset.digest(), shared);
                     return;
                 }
                 working = entry;
@@ -154,14 +153,12 @@ final class RemoteAvatars {
             try (var data = bakes.take()) {
                 var mode = owner.paletteMode(true);
                 long bytes = data.staticBytes() + data.geometry().poseBytes(mode);
-                if (bytes > BUDGET - resident) {
+                if (!uploads.fits(bytes)) {
                     reject(entry);
                     return;
                 }
                 if (data.normal() != null) owner.preparePbr();
-                entry.model = new ModelPack(data, mode);
-                uploads.put(asset.digest(), entry.model.shared);
-                resident += bytes;
+                entry.model = ModelPack.create(uploads, asset.digest(), data, mode);
                 working = null;
             }
         } catch (RuntimeException failed) {
@@ -210,8 +207,6 @@ final class RemoteAvatars {
         if (entry.model != null) {
             var model = entry.model;
             entry.model = null;
-            resident -= model.shared.releaseBytes();
-            if (model.shared.references == 1) uploads.remove(entry.asset.digest(), model.shared);
             model.close();
         }
     }
@@ -219,6 +214,7 @@ final class RemoteAvatars {
     void disconnect() {
         entries.forEach(this::release);
         entries.clear();
+        uploads.invalidate(false);
         prune = false;
     }
 }

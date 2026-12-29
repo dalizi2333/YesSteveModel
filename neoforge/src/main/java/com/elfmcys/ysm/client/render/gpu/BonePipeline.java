@@ -1,5 +1,6 @@
 package com.elfmcys.ysm.client.render.gpu;
 
+import dev.engine_room.flywheel.backend.pose.SkinPass;
 import java.nio.ByteBuffer;
 import org.lwjgl.opengl.GL;
 
@@ -146,6 +147,45 @@ final class BonePipeline implements AutoCloseable {
             texture(1, reveal);
             resolve.bind();
             glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    }
+
+    /**
+     * Opt-in render-thread submission of one shared material. Only use a single OIT layer for
+     * non-overlapping actors or when requested by the caller. Keep CPU, UBO and preview fallbacks.
+     */
+    void drawGroup(StaticMesh mesh, DrawInputs[] actors, int[] palettes) {
+        if (mode != BonePalette.SSBO || actors.length == 0 || actors.length != palettes.length)
+            throw new IllegalArgumentException("Expected GPU palettes for one group");
+        var d = actors[0];
+        boolean solid = d.argb() >>> 24 == 255;
+        for (var actor : actors) {
+            if (actor.depthTexture() == 0 || actor.depthTexture() != d.depthTexture() ||
+                actor.width() != d.width() || actor.height() != d.height() ||
+                actor.baseTexture() != d.baseTexture() || actor.overlayTexture() != d.overlayTexture() ||
+                actor.lightTexture() != d.lightTexture() || actor.normalTexture() != d.normalTexture() ||
+                actor.specularTexture() != d.specularTexture() || (actor.argb() >>> 24 == 255) != solid)
+                throw new IllegalArgumentException("Mismatched group attachment or material");
+        }
+        boolean pbr = d.pbr();
+        if (pbr) preparePbr();
+        try (var state = new PassState(mode, pbr)) {
+            boolean blend = mesh.translucentCount > 0 || !solid;
+            if (blend) prepare(d);
+            var target = new SkinPass.Target(state.target, d.width(), d.height(), blend ? fbo : 0, accum, reveal);
+            var material = new SkinPass.Material(sampler, d.baseTexture(), d.overlayTexture(), d.lightTexture(),
+                d.normalTexture(), d.specularTexture());
+            SkinPass.draw(target, material, mesh.vertexArray(), mesh.solidCount + mesh.translucentCount,
+                solid ? mesh.solidCount : 0, palettes, new SkinPass.Programs() {
+                    public void bind(int slot, boolean oit) {
+                        var program = oit ? (pbr ? pbrTranslucent : translucent) : (pbr ? pbrOpaque : opaque);
+                        program.bind(actors[slot]);
+                    }
+
+                    public void resolve() {
+                        resolve.bind();
+                    }
+                });
         }
     }
 

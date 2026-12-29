@@ -3,6 +3,9 @@ package com.elfmcys.ysm.client.render.gpu;
 import com.google.gson.JsonObject;
 import com.elfmcys.ysm.model.BedrockGeometry;
 import com.elfmcys.ysm.model.VisualConstraints;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.Reader;
 import java.lang.foreign.Arena;
 import java.nio.ByteBuffer;
@@ -36,14 +39,18 @@ final class YsmModel implements AutoCloseable {
     private PoseRig visualRig;
 
     private YsmModel(Bone[] bones, BedrockGeometry mesh, Arena storage) {
-        this.bones = bones;
-        this.storage = storage;
-        solidCount = mesh.solidCount();
-        translucentCount = mesh.translucentCount();
-        vertices = storage.allocate((long)(solidCount + translucentCount) * VERTEX_STRIDE, 4)
-            .asByteBuffer().order(ByteOrder.nativeOrder());
+        this(bones, mesh.solidCount(), mesh.translucentCount(), storage);
         mesh.write(vertices);
         vertices.flip();
+    }
+
+    private YsmModel(Bone[] bones, int solid, int alpha, Arena storage) {
+        this.bones = bones;
+        this.storage = storage;
+        solidCount = solid;
+        translucentCount = alpha;
+        vertices = storage.allocate((long)(solidCount + translucentCount) * VERTEX_STRIDE, 4)
+            .asByteBuffer().order(ByteOrder.nativeOrder());
         float hip = 0.75f;
         for (var bone : bones) {
             if (bone.joint == Joint.RIGHT_LEG)
@@ -91,6 +98,66 @@ final class YsmModel implements AutoCloseable {
         } catch (RuntimeException | Error failure) {
             storage.close();
             throw failure;
+        }
+    }
+
+    /** Native-order buffers are only usable with the matching local cache format. */
+    void writeProduct(DataOutputStream out) throws IOException {
+        out.writeInt(bones.length);
+        for (var bone : bones) {
+            out.writeUTF(bone.name);
+            out.writeInt(bone.parent == null ? -1 : bone.parent.index);
+            out.writeFloat(bone.pivot.x);
+            out.writeFloat(bone.pivot.y);
+            out.writeFloat(bone.pivot.z);
+            out.writeFloat(bone.rotation.x);
+            out.writeFloat(bone.rotation.y);
+            out.writeFloat(bone.rotation.z);
+        }
+        out.writeInt(solidCount);
+        out.writeInt(translucentCount);
+        AvatarProduct.writeBytes(out, vertices);
+    }
+
+    static YsmModel readProduct(DataInputStream in) throws IOException {
+        int count = in.readInt();
+        if (count <= 0 || count > MAX_BONES || count * 30L > in.available())
+            throw new IOException("Invalid cached bone count");
+        var ordered = new Bone[count];
+        for (int i = 0; i < count; i++) {
+            String name = in.readUTF();
+            int index = in.readInt();
+            if (name.isBlank() || index < -1 || index >= i) throw new IOException("Invalid cached bone hierarchy");
+            Bone parent = index == -1 ? null : ordered[index];
+            var pivot = new Vector3f(in.readFloat(), in.readFloat(), in.readFloat());
+            var rotation = new Vector3f(in.readFloat(), in.readFloat(), in.readFloat());
+            if (!pivot.isFinite() || !rotation.isFinite()) throw new IOException("Invalid cached transform");
+            var node = new BedrockGeometry.Node(i, index, parent == null ? 0 : parent.depth + 1, name, pivot, rotation);
+            ordered[i] = new Bone(i, parent, name, node);
+        }
+        int solid = in.readInt(), alpha = in.readInt();
+        if (solid < 0 || alpha < 0 || solid % 3 != 0 || alpha % 3 != 0
+            || (solid + (long)alpha) * VERTEX_STRIDE > in.available())
+            throw new IOException("Invalid cached mesh length");
+        var arena = Arena.ofShared();
+        try {
+            var result = new YsmModel(ordered, solid, alpha, arena);
+            AvatarProduct.readBytes(in, result.vertices);
+            for (int at = 32; at < result.vertices.limit(); at += VERTEX_STRIDE)
+                if ((result.vertices.getInt(at) & 0xffff) >= count) throw new IOException("Invalid cached bone index");
+            return result;
+        } catch (RuntimeException | Error | IOException failure) {
+            arena.close();
+            throw failure;
+        }
+    }
+
+    void checkRig(ByteBuffer skeleton) throws IOException {
+        for (var bone : bones) {
+            int base = bone.index * PoseRig.STRIDE;
+            if (skeleton.getInt(base + 12) != (bone.parent == null ? -1 : bone.parent.index)
+                || skeleton.getInt(base + 44) != bone.depth)
+                throw new IOException("Cached skeleton disagrees with pose hierarchy");
         }
     }
 

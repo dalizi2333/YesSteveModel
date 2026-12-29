@@ -6,6 +6,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.logging.LogUtils;
 import dev.engine_room.flywheel.backend.engine.TextureBinder;
+import dev.engine_room.flywheel.api.asset.RenderAssets;
 import dev.engine_room.flywheel.api.skin.ClientSkins;
 import dev.engine_room.flywheel.api.skin.HandTarget;
 import dev.engine_room.flywheel.lib.util.ShadersModHelper;
@@ -14,6 +15,7 @@ import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.renderer.Projection;
@@ -22,14 +24,13 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.Pose;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.AddClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
@@ -80,6 +81,10 @@ public final class PlayerModels {
     private static final Vector3f LIGHT1 = new Vector3f(-0.2f, 1, 0.7f).normalize();
     private static final Matrix4f HAND_PROJECTION = new Matrix4f();
     private static PlayerModels active;
+    // The selected folder and the optional self-session model have different generations.
+    private final RenderAssets<String, ModelPack.Body> selected = new RenderAssets<>(Long.MAX_VALUE, ModelPack.Body::close);
+    private long modelGeneration;
+    private final LocalAvatars localAvatars = new LocalAvatars();
     private ModelPack pack;
     private boolean sessionBodyDrawn;
     private boolean openRequested;
@@ -119,7 +124,9 @@ public final class PlayerModels {
     public PlayerModels(IEventBus modBus) {
         modBus.addListener(AddClientReloadListenersEvent.class, event -> event.addListener(
             Identifier.fromNamespaceAndPath("ysm", "local_model"),
-            (ResourceManagerReloadListener)manager -> reload()));
+            (PreparableReloadListener)(state, worker, barrier, game) ->
+                CompletableFuture.runAsync(localAvatars::refresh, worker)
+                    .thenCompose(barrier::wait).thenRunAsync(this::reload, game)));
         active = this;
         ClientSkins.register(AvatarSkins.ADAPTER, variants);
         var bus = NeoForge.EVENT_BUS;
@@ -264,10 +271,9 @@ public final class PlayerModels {
             skins.clear();
             return;
         }
-        var local = FMLPaths.CONFIGDIR.get().resolve("yes_steve_model");
         skins.replace(() -> {
             try {
-                return ModelPack.prepare(local, name);
+                return localAvatars.prepare(name);
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
@@ -288,6 +294,7 @@ public final class PlayerModels {
         openRequested = false;
         variants.disconnect();
         if (pack != null) pack.close();
+        selected.invalidate(false);
         if (pipeline != null) pipeline.close();
         pack = null;
         pipeline = null;
@@ -326,7 +333,7 @@ public final class PlayerModels {
     ModelPack upload(ModelPack.Prepared prepared) {
         var mode = paletteMode(prepared.session());
         if (prepared.normal() != null) preparePbr();
-        return new ModelPack(prepared, mode);
+        return ModelPack.create(selected, Long.toString(++modelGeneration), prepared, mode);
     }
 
     void preparePbr() {

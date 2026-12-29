@@ -2,6 +2,7 @@ package com.elfmcys.ysm.client.render.gpu;
 
 import com.elfmcys.ysm.model.PlayerAsset;
 import com.mojang.blaze3d.platform.NativeImage;
+import dev.engine_room.flywheel.api.asset.RenderAssets;
 import dev.engine_room.flywheel.api.skin.ClientSkins;
 import dev.engine_room.flywheel.api.skin.SkinAsset;
 import java.io.IOException;
@@ -16,7 +17,8 @@ import static org.lwjgl.opengl.GL33C.*;
 
 /** CPU preparation and render-thread ownership for local or connection-scoped geometry. */
 final class ModelPack implements AutoCloseable {
-    final SharedBody<Body> shared;
+    private final RenderAssets<String, Body>.Instance<Pose> instance;
+    final RenderAssets<String, Body>.Asset shared;
     final YsmModel model;
     final StaticMesh mesh;
     final int texture;
@@ -31,12 +33,14 @@ final class ModelPack implements AutoCloseable {
     final PoseDriver driver;
     final Arm leftArm;
     final Arm rightArm;
-    private boolean closed;
 
-    /** No owner, player state, arm meshes or per-instance driver retained by the shared upload. */
+    /** Shared GL objects and immutable rig. No tracked player, solver or animation history. */
     record Body(YsmModel model, StaticMesh mesh, int texture, int textureWidth, int textureHeight,
-                float width, float height, PoseRig rig, BonePalette mode, int normalTexture, int specularTexture) {
+                float width, float height, PoseRig rig, BonePalette mode, int normalTexture, int specularTexture,
+                Arm leftArm, Arm rightArm, byte[] coverage, long poseBytes, boolean session) {
         void close() {
+            if (rightArm != null) rightArm.mesh().close();
+            if (leftArm != null) leftArm.mesh().close();
             if (specularTexture != 0) glDeleteTextures(specularTexture);
             if (normalTexture != 0) glDeleteTextures(normalTexture);
             glDeleteTextures(texture);
@@ -50,7 +54,12 @@ final class ModelPack implements AutoCloseable {
                     NativeImage normal, NativeImage specular) implements AutoCloseable {
         long staticBytes() {
             int w = image.getWidth(), h = image.getHeight();
-            return geometry.staticBytes(w, h) + (normal == null ? 0 : 8L * w * h);
+            return geometry.staticBytes(w, h) + (normal == null ? 0 : 8L * w * h)
+                + armBytes(geometry.left()) + armBytes(geometry.right());
+        }
+
+        private static long armBytes(YsmModel arm) {
+            return arm == null ? 0 : (long)(arm.solidCount() + arm.translucentCount()) * YsmModel.VERTEX_STRIDE;
         }
 
         @Override
@@ -73,51 +82,34 @@ final class ModelPack implements AutoCloseable {
         }
     }
 
-    /** Render thread only. The skeleton remains usable after Prepared discards its static vertices. */
-    ModelPack(Prepared data, BonePalette mode) {
-        // Reject unsupported replacements before allocating any GL objects or retiring the existing model.
-        var geometry = data.geometry;
-        mode.requireCapacity(geometry.body().boneCount());
-        if (geometry.left() != null) mode.requireCapacity(geometry.left().boneCount());
-        if (geometry.right() != null) mode.requireCapacity(geometry.right().boneCount());
-        model = geometry.body();
-        textureWidth = data.image.getWidth();
-        textureHeight = data.image.getHeight();
-        // Only an eligible session template needs a coverage mask. Copy it once, never read back from GL.
-        coverage = data.coverage;
-        width = geometry.width();
-        height = geometry.height();
-        palette = ByteBuffer.allocateDirect(model.boneCount() * YsmModel.BONE_STRIDE)
-            .order(ByteOrder.nativeOrder());
-        mesh = new StaticMesh(model.vertices(), model.solidCount(), model.translucentCount());
-        Arm left = null, right = null;
-        PoseDriver candidate = null;
-        int base = 0, normal = 0;
-        try {
-            driver = candidate = new PoseDriver(geometry.rig(), model, mode, data.session);
-            leftArm = left = Arm.upload(geometry.left());
-            rightArm = right = Arm.upload(geometry.right());
-            texture = base = upload(data.image);
-            normalTexture = normal = data.normal == null ? 0 : upload(data.normal);
-            specularTexture = data.specular == null ? 0 : upload(data.specular);
-        } catch (RuntimeException | Error failure) {
-            if (normal != 0) glDeleteTextures(normal);
-            if (base != 0) glDeleteTextures(base);
-            if (candidate != null) candidate.close();
-            if (right != null) right.mesh().close();
-            if (left != null) left.mesh().close();
-            mesh.close();
-            throw failure;
+    private record Pose(PoseDriver driver, ByteBuffer palette) {
+        static Pose create(Body body) {
+            var palette = ByteBuffer.allocateDirect(body.model.boneCount() * YsmModel.BONE_STRIDE)
+                .order(ByteOrder.nativeOrder());
+            return new Pose(new PoseDriver(body.rig, body.model, body.mode, body.session), palette);
         }
-        var body = new Body(model, mesh, texture, textureWidth, textureHeight, width, height, geometry.rig(), mode,
-            normalTexture, specularTexture);
-        shared = new SharedBody<>(body, data.staticBytes(), geometry.poseBytes(mode), Body::close);
+
+        void close() { driver.close(); }
     }
 
-    /** Another tracked player using a live remote upload. Its pose, history and palette remain private. */
-    ModelPack(SharedBody<Body> shared) {
-        this.shared = shared;
-        var body = shared.data;
+    /** The upload callback runs only on the first live instance of this key. */
+    static ModelPack create(RenderAssets<String, Body> pool, String key, Prepared data, BonePalette mode) {
+        var lease = pool.acquire(key, data.staticBytes(), () -> uploadBody(data, mode),
+            data.geometry.poseBytes(mode), Pose::create, Pose::close);
+        if (lease == null) throw new IllegalStateException("YSM render budget exhausted");
+        return new ModelPack(lease);
+    }
+
+    static ModelPack share(RenderAssets<String, Body> pool, String key, Body body) {
+        var lease = pool.share(key, body.poseBytes, Pose::create, Pose::close);
+        if (lease == null) throw new IllegalStateException("No available YSM pose");
+        return new ModelPack(lease);
+    }
+
+    private ModelPack(RenderAssets<String, Body>.Instance<Pose> instance) {
+        this.instance = instance;
+        shared = instance.asset();
+        var body = instance.gpu();
         model = body.model;
         mesh = body.mesh;
         texture = body.texture;
@@ -127,26 +119,54 @@ final class ModelPack implements AutoCloseable {
         textureHeight = body.textureHeight;
         width = body.width;
         height = body.height;
-        coverage = null;
-        leftArm = rightArm = null;
-        palette = ByteBuffer.allocateDirect(model.boneCount() * YsmModel.BONE_STRIDE).order(ByteOrder.nativeOrder());
-        shared.retain();
+        coverage = body.coverage;
+        leftArm = body.leftArm;
+        rightArm = body.rightArm;
+        driver = instance.state().driver;
+        palette = instance.state().palette;
+    }
+
+    private static Body uploadBody(Prepared data, BonePalette mode) {
+        var geometry = data.geometry;
+        var model = geometry.body();
+        mode.requireCapacity(model.boneCount());
+        if (geometry.left() != null) mode.requireCapacity(geometry.left().boneCount());
+        if (geometry.right() != null) mode.requireCapacity(geometry.right().boneCount());
+        var mesh = new StaticMesh(model.vertices(), model.solidCount(), model.translucentCount());
+        Arm left = null, right = null;
+        int base = 0, normal = 0, specular = 0;
         try {
-            driver = new PoseDriver(body.rig, model, body.mode, true);
+            left = Arm.upload(geometry.left());
+            right = Arm.upload(geometry.right());
+            base = upload(data.image);
+            normal = data.normal == null ? 0 : upload(data.normal);
+            specular = data.specular == null ? 0 : upload(data.specular);
+            return new Body(model, mesh, base, data.image.getWidth(), data.image.getHeight(),
+                geometry.width(), geometry.height(), geometry.rig(), mode, normal, specular, left, right,
+                data.coverage, geometry.poseBytes(mode), data.session);
         } catch (RuntimeException | Error failure) {
-            shared.release();
+            if (specular != 0) glDeleteTextures(specular);
+            if (normal != 0) glDeleteTextures(normal);
+            if (base != 0) glDeleteTextures(base);
+            if (right != null) right.mesh().close();
+            if (left != null) left.mesh().close();
+            mesh.close();
             throw failure;
         }
     }
 
     /** A null override selects active.txt. A null result explicitly selects the vanilla skin. */
-    static Prepared prepare(Path local, String name) throws IOException {
+    static String selection(Path local, String name) throws IOException {
         if (name == null) {
             Path selection = local.resolve("active.txt");
             if (Files.notExists(selection)) return null;
             name = new String(PlayerAsset.readLocal(local, "active.txt", 1024), StandardCharsets.UTF_8).strip();
         }
         if (name.isEmpty()) return null;
+        return name;
+    }
+
+    static Prepared bakeLocal(Path local, String name) throws IOException {
         Path custom = local.resolve("custom");
         Path root = null;
         if (!name.equals("@example")) {
@@ -158,10 +178,16 @@ final class ModelPack implements AutoCloseable {
             if (!root.startsWith(base) || root.equals(base))
                 throw new IOException("Model folder escapes the local catalog");
         }
-        var asset = PlayerAsset.load(root, ModelPack.class);
+        var surface = PlayerAsset.loadSurface(root, ModelPack.class);
+        var asset = surface.asset();
         String arms = asset.arms() == null ? null : new String(asset.arms(), StandardCharsets.UTF_8);
         var image = NativeImage.read(asset.png());
+        NativeImage normal = null, specular = null;
         try {
+            if (surface.normal() != null) {
+                normal = NativeImage.read(surface.normal());
+                specular = NativeImage.read(surface.specular());
+            }
             int w = image.getWidth(), h = image.getHeight();
             IntBinaryOperator alpha = (x, y) -> image.getPixel(x, y) >>> 24;
             byte[] coverage = null;
@@ -171,8 +197,10 @@ final class ModelPack implements AutoCloseable {
             }
             var geometry = BakedAvatar.bake(asset.bodyJson(), arms, asset.widthScale(), asset.heightScale(),
                 asset.physics(), asset.fromManifest(), w, h, alpha);
-            return new Prepared(name, image, geometry, coverage, false, null, null);
-        } catch (RuntimeException | Error failure) {
+            return new Prepared(name, image, geometry, coverage, false, normal, specular);
+        } catch (RuntimeException | Error | IOException failure) {
+            if (specular != null) specular.close();
+            if (normal != null) normal.close();
             image.close();
             throw failure;
         }
@@ -235,11 +263,6 @@ final class ModelPack implements AutoCloseable {
 
     @Override
     public void close() {
-        if (closed) return;
-        closed = true;
-        driver.close();
-        if (rightArm != null) rightArm.mesh().close();
-        if (leftArm != null) leftArm.mesh().close();
-        shared.release();
+        instance.close();
     }
 }

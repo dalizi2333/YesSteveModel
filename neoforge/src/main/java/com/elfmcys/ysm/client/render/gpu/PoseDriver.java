@@ -74,23 +74,45 @@ final class PoseDriver implements AutoCloseable {
 
     void solve(long frame, double tick, double x, double y, double z, float yaw, float width, float height,
                PlayerModels.PoseSource source, boolean physicalQueries, ByteBuffer cpu, PlayerModels.DrawObserver observer) {
+        solve(frame, tick, x, y, z, yaw, width, height, source, physicalQueries, cpu, observer, null);
+    }
+
+    // Stay on the wider solver after the first scaled host sample. Fading between actions must not
+    // destroy the compute program, reset the physics history or reallocate buffers on each transition.
+    private boolean hostScales;
+
+    void solve(long frame, double tick, double x, double y, double z, float yaw, float width, float height,
+               PlayerModels.PoseSource source, boolean physicalQueries, ByteBuffer cpu, PlayerModels.DrawObserver observer,
+               HumanoidPose humanoid) {
         if (solved(frame)) return;
+        if (humanoid != null && humanoid.hasScale()) hostScales = true;
         ByteBuffer input = host;
         boolean physicsActive = true;
         if (source != failedSource) failedSource = null;
-        if (source != null && failedSource == null) {
+        boolean evaluate = source != null && failedSource == null;
+        if (evaluate || hostScales) {
             if (extended == null)
                 extended = ByteBuffer.allocateDirect(attributes.count() * BoneAttributes.STRIDE).order(ByteOrder.nativeOrder());
+            attributes.fromHost(host);
+            if (humanoid != null) humanoid.applyScale(attributes);
             try {
-                attributes.fromHost(host);
-                source.evaluate(attributes);
-                physicsActive = source.physicsActive();
+                if (evaluate) {
+                    source.evaluate(attributes);
+                    physicsActive = source.physicsActive();
+                }
                 attributes.pack(extended);
                 input = extended;
             } catch (RuntimeException failure) {
+                if (!evaluate) throw failure;
                 failedSource = source;
                 physicsActive = true;
                 if (!session) LOG.warn("Invalid pose source for this installation, using the host animation", failure);
+                if (hostScales) {
+                    attributes.fromHost(host);
+                    if (humanoid != null) humanoid.applyScale(attributes);
+                    attributes.pack(extended);
+                    input = extended;
+                }
             }
         }
         boolean change = scaled != (input == extended);

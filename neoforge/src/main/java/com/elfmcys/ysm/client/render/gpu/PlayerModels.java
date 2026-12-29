@@ -118,7 +118,8 @@ public final class PlayerModels {
         final Vector3f rightArm = new Vector3f();
         long pass;
         int id, light, overlay, tint;
-        boolean armPoseReady, crouching;
+        boolean armPoseReady, crouching, animated;
+        HumanoidPose humanoid;
         double tick, posX, posY, posZ;
         float bodyYaw, scale, headYaw, headPitch, walkPhase, walkSpeed;
     }
@@ -467,6 +468,9 @@ public final class PlayerModels {
             pack = entry.model;
         }
         if (pack == null || body.pass == self.pass) return false;
+        var mode = PalPass.mode(avatar);
+        if (mode == PalPass.Mode.FIRST_PERSON) return false;
+        body.animated = mode == PalPass.Mode.ANIMATED;
         body.pass = self.pass;
         body.id = avatar.id;
         // Undo the host's model-space offset and axis inversion. Keep world position, rotation and player scale.
@@ -492,12 +496,16 @@ public final class PlayerModels {
         return true;
     }
 
-    /** Copy the host's angles before equipment layers consume them. Never retain the shared model. */
-    public static void captureArms(AvatarRenderState state, HumanoidModel<?> model) {
+    /** Copy the host's final pose before equipment layers consume them. Never retain the shared model. */
+    public static void capturePose(AvatarRenderState state, HumanoidModel<?> model) {
         var body = active == null ? null : active.lastBody;
         if (body == null || body.id != state.id) return;
         body.leftArm.set(model.leftArm.xRot, model.leftArm.yRot, model.leftArm.zRot);
         body.rightArm.set(model.rightArm.xRot, model.rightArm.yRot, model.rightArm.zRot);
+        if (body.animated) {
+            if (body.humanoid == null) body.humanoid = new HumanoidPose();
+            body.animated = body.humanoid.capture(model);
+        }
         body.armPoseReady = true;
         active.lastBody = null;
     }
@@ -544,10 +552,12 @@ public final class PlayerModels {
         var right = body.armPoseReady ? body.rightArm : null;
         boolean timed = probe != null && probe.startTiming(null);
         if (!driver.solved(frame)) {
-            pack.model.locals(driver.host, body.headYaw, body.headPitch, body.walkPhase, body.walkSpeed, body.crouching, left, right);
+            var pose = body.armPoseReady && body.animated ? body.humanoid : null;
+            if (pose != null) pack.model.humanoid(driver.host, pose);
+            else pack.model.locals(driver.host, body.headYaw, body.headPitch, body.walkPhase, body.walkSpeed, body.crouching, left, right);
             pack.model.applyMotions(driver.host, body.tick, body.walkSpeed, body.crouching, false);
             driver.solve(frame, body.tick, body.posX, body.posY, body.posZ, body.bodyYaw, body.scale * pack.width, body.scale * pack.height,
-                drawingRemote ? null : poseSource, !drawingRemote && physicalQueries, pack.palette, timed ? null : probe);
+                drawingRemote ? null : poseSource, !drawingRemote && physicalQueries, pack.palette, timed ? null : probe, pose);
         }
         if (!submit(pack.mesh, pack.palette, inputs, driver.palette())) return false;
         if (probe != null) probe.drawn(null, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount);

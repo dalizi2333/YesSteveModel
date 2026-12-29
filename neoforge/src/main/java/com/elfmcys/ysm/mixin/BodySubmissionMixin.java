@@ -25,10 +25,10 @@ abstract class BodySubmissionMixin {
 
     @WrapOperation(method = YSM_SUBMIT, at = @At(value = "INVOKE",
         target = "Lnet/minecraft/client/model/EntityModel;setupAnim(Ljava/lang/Object;)V"))
-    private void ysm$copyArms(EntityModel<?> model, Object state, Operation<Void> original) {
+    private void ysm$capturePose(EntityModel<?> model, Object state, Operation<Void> original) {
         original.call(model, state);
         if (state instanceof AvatarRenderState avatar && model instanceof HumanoidModel<?> humanoid)
-            PlayerModels.captureArms(avatar, humanoid);
+            PlayerModels.capturePose(avatar, humanoid);
     }
 
     // Suppress only the body. Let the host submit held items, equipment, labels and other layers as usual.

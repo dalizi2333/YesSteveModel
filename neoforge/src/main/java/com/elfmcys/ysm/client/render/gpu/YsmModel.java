@@ -33,7 +33,7 @@ final class YsmModel implements AutoCloseable {
     private final ByteBuffer vertices;
     private final int solidCount;
     private final int translucentCount;
-    private final Bone[] bones;
+    private final Bone[] bones, mapped;
     private final Matrix3f normal = new Matrix3f();
     private final float hipHeight;
     private PoseRig visualRig;
@@ -46,6 +46,7 @@ final class YsmModel implements AutoCloseable {
 
     private YsmModel(Bone[] bones, int solid, int alpha, Arena storage) {
         this.bones = bones;
+        mapped = joints(bones);
         this.storage = storage;
         solidCount = solid;
         translucentCount = alpha;
@@ -234,6 +235,30 @@ final class YsmModel implements AutoCloseable {
         writePose(out, headYaw, headPitch, walkPhase, walkSpeed, crouch, false, leftArm, rightArm, false);
     }
 
+    /** Use only the first mapping of each anatomic joint. Artists can nest aliases and custom helpers. */
+    private static Bone[] joints(Bone[] bones) {
+        var mapped = new Bone[Joint.FIXED.ordinal()];
+        for (var bone : bones) {
+            if (bone.joint != Joint.FIXED && mapped[bone.joint.ordinal()] == null)
+                mapped[bone.joint.ordinal()] = bone;
+        }
+        return mapped;
+    }
+
+    void humanoid(ByteBuffer out, HumanoidPose pose) {
+        // Seed authored rest rotations and immutable palette metadata, without a second locomotion cycle.
+        locals(out, 0, 0, 0, 0, false, null, null);
+        pose.begin();
+        for (var bone : mapped) {
+            if (bone == null) continue;
+            var parent = bone.parent;
+            while (parent != null && (parent.joint == Joint.FIXED || mapped[parent.joint.ordinal()] != parent))
+                parent = parent.parent;
+            pose.write(out, bone.index, bone.pivot, bone.rotation, bone.joint.part(pose),
+                parent == null ? null : parent.pivot, parent == null ? null : parent.joint.part(pose));
+        }
+    }
+
     /** Reuse host angles but leave hierarchy composition and normal matrices to Flywheel. */
     void locals(ByteBuffer out, float headYaw, float headPitch, float walkPhase, float walkSpeed, boolean crouch,
         Vector3f leftArm, Vector3f rightArm) {
@@ -320,7 +345,19 @@ final class YsmModel implements AutoCloseable {
     }
 
     private enum Joint {
-        HEAD, TORSO, RIGHT_ARM, LEFT_ARM, RIGHT_LEG, LEFT_LEG, FIXED
+        HEAD, TORSO, RIGHT_ARM, LEFT_ARM, RIGHT_LEG, LEFT_LEG, FIXED;
+
+        HumanoidPose.Part part(HumanoidPose pose) {
+            return switch (this) {
+                case HEAD -> pose.head;
+                case TORSO -> pose.torso;
+                case RIGHT_ARM -> pose.rightArm;
+                case LEFT_ARM -> pose.leftArm;
+                case RIGHT_LEG -> pose.rightLeg;
+                case LEFT_LEG -> pose.leftLeg;
+                case FIXED -> throw new IllegalArgumentException("Unmapped bone");
+            };
+        }
     }
 
     // Same declaration order as PlayerLocator. UpstreamLayoutTest checks this on upstream updates.

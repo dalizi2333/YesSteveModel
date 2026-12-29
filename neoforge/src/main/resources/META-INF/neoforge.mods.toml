@@ -41,5 +41,11 @@ versionRange = "*"
 side = "BOTH"
 reason = "Install only one player model runtime."
 
+[[dependencies.ysm_aic]]
+modId = "player_animation_library"
+type = "optional"
+versionRange = "*"
+side = "CLIENT"
+
 [[mixins]]
 config = "ysm.neoforge.mixins.json"

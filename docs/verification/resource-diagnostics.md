@@ -4,7 +4,7 @@
 
 ## 日志与快照
 
-- **持续跟踪**默认关闭。`/ysmclient trace resource true|false` 设置本客户端，`/ysm trace resource true|false` 设置当前逻辑服务端。启动初值及服务端权限见[运行时跟踪](../build.md#运行时跟踪)。
+- **持续跟踪**默认关闭。`/ysmclient trace resource true|false` 设置本客户端，`/ysm trace resource true|false` 设置当前逻辑服务端，需要 2 级命令权限。跟踪初值见[开发环境运行](../build.md#开发环境运行)。
 - **按需快照**在持续跟踪关闭时也可用。执行 `/ysmclient resource dump geo|anim|texture|rendertarget|gui_entity|client_level` 将当前可达对象及 identity 写入日志，聊天栏回复计数。跟踪表使用弱引用，不计入未求值的惰性动画，也不触发加载、GC 或持有 lease。
 
 ## 工作阶段与日志粒度

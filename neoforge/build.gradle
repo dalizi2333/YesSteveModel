@@ -11,7 +11,9 @@ def flywheel = file(providers.gradleProperty('flywheelJar').getOrElse(
         '../../Flywheel-gpu-item-vertices/neoforge/build/libs/flywheel-neoforge-1.0.7-mc26.1.jar'))
 
 dependencies {
-    implementation files(flywheel)
+    compileOnly files(flywheel)
+    runtimeOnly files(flywheel)
+    testImplementation files(flywheel)
     testImplementation 'org.joml:joml:1.10.8'
     testImplementation 'com.google.code.gson:gson:2.13.2'
     testImplementation 'org.junit.jupiter:junit-jupiter:6.1.1'
@@ -22,7 +24,7 @@ tasks.named('compileJava') {
     options.encoding = 'UTF-8'
     doFirst {
         if (!flywheel.isFile()) {
-            throw new GradleException("Missing Flywheel 1.0.7 at ${flywheel}. Build :flywheel-neoforge:jar or set -PflywheelJar=<path>.")
+            throw new GradleException("Missing independent Flywheel-AIC 1.0.7 at ${flywheel}. Build :flywheel-neoforge:jar or set -PflywheelJar=<path>.")
         }
     }
 }
@@ -38,7 +40,7 @@ tasks.named('jar') {
 neoForge {
     version = neoforge_version
     mods {
-        ysm {
+        ysm_aic {
             sourceSet sourceSets.main
         }
     }

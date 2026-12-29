@@ -39,7 +39,7 @@ import org.slf4j.LoggerFactory;
 import static org.lwjgl.opengl.GL33C.*;
 
 /** Opt-in development client. Only counts completed submissions inside measured render frames. */
-@EventBusSubscriber(modid = "ysm", value = Dist.CLIENT)
+@EventBusSubscriber(modid = "ysm_aic", value = Dist.CLIENT)
 public final class ClientProbe implements PlayerModels.DrawObserver {
     private static final Logger LOGGER = LoggerFactory.getLogger("YSM GPU probe");
     private static final int CHECK = 60;

@@ -3,29 +3,43 @@ loaderVersion = "[0,)"
 license = "Apache-2.0"
 
 [[mods]]
-modId = "ysm"
+modId = "ysm_aic"
 version = "${mod_version}"
-displayName = "Yes Steve Model (Flywheel development build)"
+displayName = "YSM-AIC"
 description = "Experimental player rendering and optional server-side avatar compilation for NeoForge 26.1.2."
 
-[[dependencies.ysm]]
+[[dependencies.ysm_aic]]
 modId = "minecraft"
 type = "required"
 versionRange = "[26.1.2]"
 side = "BOTH"
 
-[[dependencies.ysm]]
+[[dependencies.ysm_aic]]
 modId = "neoforge"
 type = "required"
 versionRange = "[${neoforge_version},)"
 side = "BOTH"
 
-[[dependencies.ysm]]
-modId = "flywheel"
+[[dependencies.ysm_aic]]
+modId = "flywheel_aic"
 type = "required"
 versionRange = "[1.0.7,1.1)"
 ordering = "AFTER"
-side = "CLIENT"
+side = "BOTH"
+
+[[dependencies.ysm_aic]]
+modId = "ysm"
+type = "incompatible"
+versionRange = "*"
+side = "BOTH"
+reason = "YSM-AIC owns player replacement and cannot run alongside YSM."
+
+[[dependencies.ysm_aic]]
+modId = "yes_steve_model"
+type = "incompatible"
+versionRange = "*"
+side = "BOTH"
+reason = "Install only one player model runtime."
 
 [[mixins]]
 config = "ysm.neoforge.mixins.json"

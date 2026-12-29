@@ -4,7 +4,7 @@
 
 ## 试用
 
-在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ClientSkins.RemoteAvatarReceiver`、`SkinRemoteAvatarUpdate`、`SkinAvatarUpdate`、`HandTarget`、`PreviewSurface`、`GpuPose`、`SkinPass`、`PackIndex`、`RenderAssets` 和 `ServerAssetPacks` 的[配套 Flywheel-AIC 1.0.7 开发构建](https://github.com/dalizi2333/Flywheel-AIC/commit/f89e8cdf60c999cb57d83f28bc727f9aa0ec307e)。把 Flywheel 与本目录构建的 YSM JAR 一起放进 `mods`，不要同时装其他同 ID 的 YSM。请保留上游的[测试和备份注意事项](../README.md)。
+在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ArmSubmission` 的[配套 Flywheel-AIC](https://github.com/dalizi2333/Flywheel-AIC/tree/26.1.2/gpu-item-vertices)。客户端和专服均需安装独立的后端 JAR（`flywheel_aic [1.0.7,1.1)`）以及本目录的 YSM-AIC。模组 ID 仅为 `ysm_aic`，与 `ysm` 和 `yes_steve_model` 互斥。旧绘制接口没有兼容承诺。模型键、`ysm:avatar` 适配器、`ysm:active` 目标与本地配置目录保留原名。TaCZ-AIC 仍然负责枪身，适用时 YSM 在单臂提交成功后通过 `ArmSubmission` 确认绘制权。请保留上游的[测试和备份注意事项](../README.md)。
 
 1. 在实例内创建 UTF-8 文本文件 `config/yes_steve_model/active.txt`。填入一行 `@example` 可启用内置的 [CC0 Steve 示例](../src/main/resources/assets/ysm/builtin/misc/2_steve/ysm.json)。
 2. 试自己的模型时，将包含 `ysm.json` 的文件夹放到 `config/yes_steve_model/custom/`。例如文件位于 `custom/alex/ysm.json` 时，文本只填 `alex`。保留清单引用的相对路径。

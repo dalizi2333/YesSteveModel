@@ -8,6 +8,7 @@ import com.mojang.logging.LogUtils;
 import dev.engine_room.flywheel.backend.engine.TextureBinder;
 import dev.engine_room.flywheel.api.asset.RenderAssets;
 import dev.engine_room.flywheel.api.skin.ClientSkins;
+import dev.engine_room.flywheel.api.skin.ArmSubmission;
 import dev.engine_room.flywheel.api.skin.HandTarget;
 import dev.engine_room.flywheel.lib.util.ShadersModHelper;
 import java.io.IOException;
@@ -48,7 +49,7 @@ import org.slf4j.Logger;
 import static org.lwjgl.opengl.GL33C.*;
 
 /** Client-only avatars. Prepared poses never outlive the world pass that collected them. */
-@Mod(value = "ysm", dist = Dist.CLIENT)
+@Mod(value = "ysm_aic", dist = Dist.CLIENT)
 public final class PlayerModels {
     public enum SkinStatus { LOADING, READY, FAILED }
 
@@ -508,6 +509,8 @@ public final class PlayerModels {
     private void arm(RenderArmEvent event) {
         var mc = Minecraft.getInstance();
         if (!levelActive || afterComposite || event.getPlayer() != mc.player) return;
+        var scope = ArmSubmission.matching(event.getPoseStack(), event.getArm());
+        if (scope != null && !scope.enabled()) return;
         var hand = HandTarget.capture(mc.getMainRenderTarget());
         if (hand == null) return;
         var pack = variants.visible();
@@ -529,6 +532,7 @@ public final class PlayerModels {
             ((GlTexture)renderer.levelLightmap().texture()).glId(),
             ((GlTexture)hand.depth().texture()).glId(), hand.width(), hand.height(), pack.normalTexture, pack.specularTexture);
         if (!submit(part.mesh(), part.palette(), inputs, 0)) return;
+        if (scope != null) scope.acknowledge();
         event.setCanceled(true);
         if (observer != null) observer.drawn(event.getArm(), part.bones(), part.mesh().solidCount, part.mesh().translucentCount);
     }

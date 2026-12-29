@@ -46,7 +46,7 @@ import org.slf4j.Logger;
 
 import static org.lwjgl.opengl.GL33C.*;
 
-/** Client-only avatars. Prepared poses live from entity submission until the opaque feature pass ends. */
+/** Client-only avatars. Prepared poses never outlive the world pass that collected them. */
 @Mod(value = "ysm", dist = Dist.CLIENT)
 public final class PlayerModels {
     public enum SkinStatus { LOADING, READY, FAILED }
@@ -101,7 +101,7 @@ public final class PlayerModels {
     private boolean drawingRemote;
     private long pass;
     private long frame;
-    private boolean levelActive;
+    private boolean levelActive, afterComposite;
 
     /** Mutable submission inputs are reused by one player only, including the captured arm rotations. */
     static class Body {
@@ -147,7 +147,16 @@ public final class PlayerModels {
         });
         bus.addListener(RenderLevelStageEvent.AfterOpaqueBlocks.class, this::begin);
         bus.addListener(EventPriority.LOWEST, RenderArmEvent.class, this::arm);
-        bus.addListener(RenderLevelStageEvent.AfterOpaqueFeatures.class, this::draw);
+        bus.addListener(RenderLevelStageEvent.AfterOpaqueFeatures.class, event -> {
+            collecting = false;
+            lastBody = null;
+            if (!afterComposite) draw(event);
+        });
+        // Iris replaces the main colour during its final pass. AfterLevel runs after that
+        // composite but before GameRenderer clears the shared world/hand depth texture.
+        bus.addListener(RenderLevelStageEvent.AfterLevel.class, event -> {
+            if (afterComposite && !pending.isEmpty()) draw(event);
+        });
         bus.addListener(ClientPlayerNetworkEvent.LoggingIn.class, event -> select(null, false));
         bus.addListener(ClientPlayerNetworkEvent.LoggingOut.class, event -> reset());
         bus.addListener(GameShuttingDownEvent.class, event -> reset());
@@ -325,8 +334,8 @@ public final class PlayerModels {
     }
 
     BonePalette paletteMode(boolean session) {
-        if (!BonePipeline.supported() || ShadersModHelper.isShaderPackInUse())
-            throw new IllegalStateException("Unsupported rendering backend or external shader pack");
+        if (!BonePipeline.supported())
+            throw new IllegalStateException("Unsupported rendering backend");
         if (pipeline == null) pipeline = createPipeline(session);
         return pipeline.mode;
     }
@@ -371,7 +380,9 @@ public final class PlayerModels {
         pending.clear();
         lastBody = null;
         pass++;
-        if (ShadersModHelper.isShaderPackInUse() || RenderSystem.outputColorTextureOverride != null
+        afterComposite = ShadersModHelper.isShaderPackInUse();
+        if (afterComposite && (!ShadersModHelper.IS_IRIS_LOADED || ShadersModHelper.isRenderingShadowPass())
+            || RenderSystem.outputColorTextureOverride != null
             || RenderSystem.outputDepthTextureOverride != null) return;
         var target = Minecraft.getInstance().getMainRenderTarget();
         if (!(target.getColorTexture() instanceof GlTexture) || !(target.getDepthTexture() instanceof GlTexture)) return;
@@ -382,7 +393,7 @@ public final class PlayerModels {
 
     public static boolean prepareBody(AvatarRenderState avatar, Matrix4f hostPose, int light, int overlay, int tint) {
         var self = active;
-        if (self == null || !self.collecting) return false;
+        if (self == null || !self.collecting || self.afterComposite && ShadersModHelper.isRenderingShadowPass()) return false;
         var mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || avatar.isInvisible || avatar.isSpectator
             || avatar.outlineColor != 0 || (!avatar.hasPose(Pose.STANDING) && !avatar.hasPose(Pose.CROUCHING))
@@ -435,9 +446,7 @@ public final class PlayerModels {
         active.lastBody = null;
     }
 
-    private void draw(RenderLevelStageEvent.AfterOpaqueFeatures event) {
-        collecting = false;
-        lastBody = null;
+    private void draw(RenderLevelStageEvent event) {
         for (int i = 0; i < pending.size(); i++) {
             var body = pending.get(i);
             if (body instanceof RemoteAvatars.Entry entry) {
@@ -460,7 +469,7 @@ public final class PlayerModels {
         pending.clear();
     }
 
-    private boolean drawBody(RenderLevelStageEvent.AfterOpaqueFeatures event, Body body, ModelPack pack, int texture) {
+    private boolean drawBody(RenderLevelStageEvent event, Body body, ModelPack pack, int texture) {
         var mc = Minecraft.getInstance();
         var target = mc.getMainRenderTarget();
         var depth = (GlTexture)target.getDepthTexture();
@@ -491,7 +500,7 @@ public final class PlayerModels {
 
     private void arm(RenderArmEvent event) {
         var mc = Minecraft.getInstance();
-        if (!levelActive || event.getPlayer() != mc.player) return;
+        if (!levelActive || afterComposite || event.getPlayer() != mc.player) return;
         var hand = HandTarget.capture(mc.getMainRenderTarget());
         if (hand == null) return;
         var pack = variants.visible();

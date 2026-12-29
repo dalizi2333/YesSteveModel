@@ -85,16 +85,17 @@ public final class PlayerModels {
     // The selected folder and the optional self-session model have different generations.
     private final RenderAssets<String, ModelPack.Body> selected = new RenderAssets<>(Long.MAX_VALUE, ModelPack.Body::close);
     private long modelGeneration;
-    private final LocalAvatars localAvatars = new LocalAvatars();
+    final LocalAvatars localAvatars = new LocalAvatars();
     private ModelPack pack;
     private boolean sessionBodyDrawn;
     private boolean openRequested;
     private final AvatarSkins variants = new AvatarSkins();
     private BonePipeline pipeline;
 
-    private final SkinQueue<ModelPack.Prepared> skins =
-        new SkinQueue<>(Thread::startVirtualThread, ModelPack.Prepared::close);
-    private String installed = "";
+    private final SkinQueue<LocalAvatars.Loaded> skins =
+        new SkinQueue<>(Thread::startVirtualThread, LocalAvatars.Loaded::close);
+    LocalSelection installed = LocalSelection.VANILLA;
+    private int requestTexture;
     // A null session override follows active.txt. An empty override explicitly selects vanilla.
     private String sessionOverride;
     private String requested;
@@ -130,6 +131,10 @@ public final class PlayerModels {
                     .thenCompose(barrier::wait).thenRunAsync(this::reload, game)));
         active = this;
         ClientSkins.register(AvatarSkins.ADAPTER, variants);
+        var wardrobe = new net.minecraft.client.KeyMapping("key.ysm_aic.wardrobe",
+            com.mojang.blaze3d.platform.InputConstants.UNKNOWN.getValue(), net.minecraft.client.KeyMapping.Category.MISC);
+        modBus.addListener(net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent.class,
+            event -> event.register(wardrobe));
         var bus = NeoForge.EVENT_BUS;
         bus.addListener(RegisterClientCommandsEvent.class, event -> event.getDispatcher().register(
             Commands.literal("ysm_skin")
@@ -143,6 +148,8 @@ public final class PlayerModels {
             })));
         bus.addListener(net.neoforged.neoforge.client.event.ClientTickEvent.Post.class, event -> {
             variants.others.trackingChanged();
+            while (wardrobe.consumeClick())
+                if (Minecraft.getInstance().screen == null) openRequested = true;
             if (!openRequested) return;
             openRequested = false;
             openSelector();
@@ -151,7 +158,7 @@ public final class PlayerModels {
         bus.addListener(EventPriority.LOW, RenderFrameEvent.Pre.class, event -> {
             var mc = Minecraft.getInstance();
             if (mc.screen instanceof SkinSelector screen)
-                screen.prepare(pack, variants, pipeline);
+                screen.prepare(pack, variants);
         });
         bus.addListener(RenderLevelStageEvent.AfterOpaqueBlocks.class, this::begin);
         bus.addListener(EventPriority.LOWEST, RenderArmEvent.class, this::arm);
@@ -198,7 +205,7 @@ public final class PlayerModels {
 
     public static void openSelector() {
         var mc = Minecraft.getInstance();
-        if ((active.pack != null || sessionModelActive()) && mc.level != null) mc.setScreen(new SkinSelector());
+        if (mc.level != null) mc.setScreen(new SkinSelector(active));
     }
 
     public static void captureProjection(Matrix4f projection) {
@@ -212,7 +219,7 @@ public final class PlayerModels {
     /** Selects a local folder for this session. Blank restores vanilla. Call on the Minecraft thread. */
     public static void requestSkin(String name) {
         if (!Minecraft.getInstance().isSameThread()) throw new IllegalStateException("Expected the client thread");
-        active.select(name.strip(), false);
+        if (sessionRevision() == 0) active.select(name.strip(), false);
     }
 
     /** Supply evaluated local transforms for the current session. Null restores the built-in pose. */
@@ -251,7 +258,12 @@ public final class PlayerModels {
 
     /** The visible local folder, @session for an in-memory model, or an empty string for vanilla. */
     public static String currentSkin() {
-        return active.variants.selected && sessionModelActive() ? "@session" : active.installed;
+        return active.variants.selected && sessionModelActive() ? "@session" : active.installed.folder();
+    }
+
+    /** Zero-based local texture set. Vanilla and independent session models have no local texture index. */
+    public static int currentTextureIndex() {
+        return active.pack == null || active.variants.selected && sessionModelActive() ? -1 : active.installed.texture();
     }
 
     /** Status of the most recent request. A failed replacement leaves currentSkin unchanged. */
@@ -260,12 +272,21 @@ public final class PlayerModels {
     }
 
     private static int command(String name) {
+        if (sessionRevision() != 0) {
+            active.openRequested = true;
+            return 0;
+        }
         active.select(name.strip(), true);
         return 1;
     }
 
     private void select(String name, boolean feedback) {
+        select(name, 0, feedback);
+    }
+
+    private void select(String name, int texture, boolean feedback) {
         requested = name;
+        requestTexture = texture;
         notifyPlayer = feedback;
         status = SkinStatus.LOADING;
         if ("".equals(name)) {
@@ -274,7 +295,7 @@ public final class PlayerModels {
         }
         skins.replace(() -> {
             try {
-                return localAvatars.prepare(name);
+                return localAvatars.prepare(name, texture);
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
@@ -283,7 +304,8 @@ public final class PlayerModels {
 
     private void reload() {
         if (Minecraft.getInstance().level != null)
-            select(status == SkinStatus.LOADING ? requested : sessionOverride, false);
+            select(status == SkinStatus.LOADING ? requested : sessionOverride,
+                status == SkinStatus.LOADING ? requestTexture : installed.texture(), false);
     }
 
     private void reset() {
@@ -299,7 +321,8 @@ public final class PlayerModels {
         if (pipeline != null) pipeline.close();
         pack = null;
         pipeline = null;
-        installed = "";
+        installed = LocalSelection.VANILLA;
+        requestTexture = 0;
         sessionOverride = requested = null;
         poseSource = null;
         physicalQueries = false;
@@ -325,10 +348,30 @@ public final class PlayerModels {
         if (mc.level == null) return;
         if (status == SkinStatus.LOADING) updateLocal(mc);
         if (mc.getOverlay() == null) variants.upload(this);
-        if (pack == null && !variants.hasModel() && !variants.others.hasModel() && pipeline != null) {
+        if (pack == null && !variants.hasModel() && !variants.others.hasModel() && pipeline != null
+                && !(mc.screen instanceof SkinSelector)) {
             pipeline.close();
             pipeline = null;
         }
+    }
+
+    BonePipeline previewPipeline() {
+        return pipeline;
+    }
+
+    /** Transfer the exact already-rendered preview. No second parse, upload or speculative write. */
+    void apply(LocalSelection choice, ModelPack preview) {
+        skins.clear();
+        requested = choice.folder();
+        requestTexture = choice.texture();
+        notifyPlayer = true;
+        installLocal(Minecraft.getInstance(), choice, preview);
+        localAvatars.remember(choice).exceptionally(failure -> {
+            LOG.warn("YSM could not save the local model selection", failure);
+            var client = Minecraft.getInstance();
+            client.execute(() -> client.gui.setOverlayMessage(Component.translatable("ysm_aic.selector.write_failed"), false));
+            return null;
+        });
     }
 
     ModelPack upload(ModelPack.Prepared prepared) {
@@ -351,14 +394,14 @@ public final class PlayerModels {
     private void updateLocal(Minecraft mc) {
         // Commit a complete body, arms and texture before any view can consume this frame.
         ModelPack replacement = null;
-        String name = "";
+        LocalSelection choice = LocalSelection.VANILLA;
         try {
             if (!"".equals(requested)) {
                 if (!skins.ready()) return;
                 try (var prepared = skins.take()) {
                     if (prepared != null) {
-                        name = prepared.name();
-                        replacement = upload(prepared);
+                        choice = prepared.selection();
+                        replacement = upload(prepared.prepared());
                     }
                 }
             }
@@ -369,13 +412,18 @@ public final class PlayerModels {
             if (notifyPlayer) mc.gui.setOverlayMessage(Component.literal("YSM: skin load failed"), false);
             return;
         }
+        installLocal(mc, choice, replacement);
+    }
+
+    private void installLocal(Minecraft mc, LocalSelection choice, ModelPack replacement) {
         var previous = pack;
-        variants.attach(replacement, previous != null && installed.equals(name));
+        String name = choice.folder();
+        variants.attach(replacement, previous != null && installed.equals(choice));
         pack = replacement;
-        installed = name;
+        installed = choice;
         sessionOverride = requested;
         status = SkinStatus.READY;
-        if (previous != null) previous.close();
+        if (previous != null && previous != replacement) previous.close();
         if (pack != null) {
             LOG.info("YSM loaded {}: {} bones, {} solid and {} alpha vertices, {} static bytes",
                 name, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount, pack.mesh.bytes());

@@ -8,6 +8,8 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Caller-owned local asset inputs. No image decoder, game registry, renderer or model selection. */
 public record PlayerAsset(String bodyJson, byte[] arms, byte[] png, float widthScale, float heightScale,
@@ -22,20 +24,51 @@ public record PlayerAsset(String bodyJson, byte[] arms, byte[] png, float widthS
 
     /** Only use the supplied class for an explicitly selected packaged example. */
     public static PlayerAsset load(Path root, Class<?> exampleOwner) throws IOException {
-        return load(root, exampleOwner, false).asset();
+        return load(root, exampleOwner, false, 0).asset();
     }
 
     /** Optional paired maps for a renderer that understands the local LabPBR texture set. */
     public record Surface(PlayerAsset asset, byte[] normal, byte[] specular) {}
 
     public static Surface loadSurface(Path root, Class<?> exampleOwner) throws IOException {
-        return load(root, exampleOwner, true);
+        return loadSurface(root, exampleOwner, 0);
     }
 
-    private static Surface load(Path root, Class<?> exampleOwner, boolean maps) throws IOException {
+    /** Select one declared player texture set. Never interpret the caller's selection as a file path. */
+    public static Surface loadSurface(Path root, Class<?> exampleOwner, int index) throws IOException {
+        return load(root, exampleOwner, true, index);
+    }
+
+    /** Read labels independently of body geometry and image data, for a local model browser. */
+    public static List<String> textureNames(Path root, Class<?> exampleOwner) throws IOException {
         if (root != null) root = root.toRealPath();
-        JsonObject manifest = JsonParser.parseString(new String(read(root, exampleOwner, "ysm.json", MAX_JSON),
+        var textures = manifest(root, exampleOwner).getAsJsonObject("files").getAsJsonObject("player")
+            .getAsJsonArray("texture");
+        var labels = new ArrayList<String>();
+        for (var skin : textures) {
+            String name;
+            if (skin.isJsonObject()) {
+                var set = skin.getAsJsonObject();
+                var display = set.get("name");
+                name = display != null && display.isJsonPrimitive()
+                    ? display.getAsString() : set.get("uv").getAsString();
+            } else name = skin.getAsString();
+            name = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1)
+                .replaceFirst("(?i)\\.png$", "").replaceAll("[\\p{Cntrl}§]", "");
+            labels.add(name.isBlank() ? Integer.toString(labels.size() + 1) : name);
+        }
+        if (labels.isEmpty()) throw new IOException("Expected at least one player texture");
+        return List.copyOf(labels);
+    }
+
+    private static JsonObject manifest(Path root, Class<?> exampleOwner) throws IOException {
+        return JsonParser.parseString(new String(read(root, exampleOwner, "ysm.json", MAX_JSON),
             StandardCharsets.UTF_8)).getAsJsonObject();
+    }
+
+    private static Surface load(Path root, Class<?> exampleOwner, boolean maps, int index) throws IOException {
+        if (root != null) root = root.toRealPath();
+        var manifest = manifest(root, exampleOwner);
         var player = manifest.getAsJsonObject("files").getAsJsonObject("player");
         var properties = manifest.getAsJsonObject("properties");
         float width = scale(properties, "width_scale");
@@ -43,7 +76,9 @@ public record PlayerAsset(String bodyJson, byte[] arms, byte[] png, float widthS
         var models = player.getAsJsonObject("model");
         String geometry = models.get("main").getAsString();
         byte[] arms = models.has("arm") ? read(root, exampleOwner, models.get("arm").getAsString(), MAX_JSON) : null;
-        var skin = player.getAsJsonArray("texture").get(0);
+        var textures = player.getAsJsonArray("texture");
+        if (index < 0 || index >= textures.size()) throw new IOException("Unknown player texture set");
+        var skin = textures.get(index);
         String diffuse = (skin.isJsonObject() ? skin.getAsJsonObject().get("uv") : skin).getAsString();
         byte[] png = read(root, exampleOwner, diffuse, MAX_IMAGE);
         var header = header(png);

@@ -102,6 +102,44 @@ class AvatarProductTest {
     }
 
     @Test
+    void preferencesNeverPersistServerKeysAndSupportOneLineFiles(@TempDir Path game) throws Exception {
+        Path local = game.resolve("config/yes_steve_model");
+        assertEquals(LocalSelection.VANILLA, LocalSelection.read(local));
+        new LocalSelection("@example", 0).write(local);
+        assertEquals("@example", Files.readString(local.resolve("active.txt")).strip());
+        assertThrows(IllegalArgumentException.class, () -> new LocalSelection("@session", 0));
+        assertThrows(IllegalArgumentException.class, () -> new LocalSelection("../escape", 0));
+        var library = new LocalAvatars(game, local);
+        var target = new LocalSelection("荧 02", 1);
+        library.remember(new LocalSelection("abc", 0));
+        library.remember(target).get();
+        assertEquals(target, LocalSelection.read(local));
+        LocalSelection.VANILLA.write(local);
+        assertEquals(LocalSelection.VANILLA, LocalSelection.read(local));
+        Files.writeString(local.resolve("active.txt"), "@session");
+        assertThrows(IOException.class, () -> LocalSelection.read(local));
+    }
+
+    @Test
+    void textureSetsChooseTheirOwnColorAndMaterialPair(@TempDir Path root) throws IOException {
+        byte[] png = PlayerAsset.load(Path.of(System.getProperty("ysm.builtin"), "misc", "2_steve")).png();
+        Files.write(root.resolve("day.png"), png);
+        Files.write(root.resolve("night.png"), png);
+        Files.writeString(root.resolve("body.json"), "{}");
+        Files.writeString(root.resolve("ysm.json"), """
+            {"files":{"player":{"model":{"main":"body.json"},"texture":["day.png",
+            {"name":"Night","uv":"night.png","normal":"night.png","specular":"day.png"}]}}}
+            """);
+        assertEquals(java.util.List.of("day", "Night"), PlayerAsset.textureNames(root, null));
+        assertNull(PlayerAsset.loadSurface(root, null, 0).normal());
+        var night = PlayerAsset.loadSurface(root, null, 1);
+        assertArrayEquals(png, night.normal());
+        assertArrayEquals(png, night.specular());
+        assertThrows(IOException.class, () -> PlayerAsset.loadSurface(root, null, 2));
+        assertThrows(IOException.class, () -> PlayerAsset.loadSurface(root, null, -1));
+    }
+
+    @Test
     void localDiscoveryDoesNotTouchOtherStores(@TempDir Path game) throws IOException {
         Path local = game.resolve("config/yes_steve_model");
         var folder = Files.createDirectories(local.resolve("custom/demo/textures"));

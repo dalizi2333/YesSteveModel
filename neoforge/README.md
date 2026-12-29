@@ -4,12 +4,12 @@
 
 ## 试用
 
-在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `ArmSubmission` 的[配套 Flywheel-AIC](https://github.com/dalizi2333/Flywheel-AIC/tree/26.1.2/gpu-item-vertices)。客户端和专服均需安装独立的后端 JAR（`flywheel_aic [1.0.7,1.1)`）以及本目录的 YSM-AIC。模组 ID 仅为 `ysm_aic`，与 `ysm` 和 `yes_steve_model` 互斥。旧绘制接口没有兼容承诺。模型键、`ysm:avatar` 适配器、`ysm:active` 目标与本地配置目录保留原名。TaCZ-AIC 仍然负责枪身，适用时 YSM 在单臂提交成功后通过 `ArmSubmission` 确认绘制权。请保留上游的[测试和备份注意事项](../README.md)。
+在独立测试实例中使用 Minecraft 26.1.2、NeoForge 26.1.2.126、Java 25 和含 `AppearanceMenu` 和 `ArmSubmission` 的[配套 Flywheel-AIC](https://github.com/dalizi2333/Flywheel-AIC/tree/26.1.2/gpu-item-vertices)。客户端和专服均需安装独立的后端 JAR（`flywheel_aic [1.0.7.1,1.1)`）以及本目录的 YSM-AIC。模组 ID 仅为 `ysm_aic`，与 `ysm` 和 `yes_steve_model` 互斥。旧绘制接口没有兼容承诺。模型键、`ysm:avatar` 适配器、`ysm:active` 目标与本地配置目录保留原名。TaCZ-AIC 仍然负责枪身，适用时 YSM 在单臂提交成功后通过 `ArmSubmission` 确认绘制权。请保留上游的[测试和备份注意事项](../README.md)。
 
-1. 在实例内创建 UTF-8 文本文件 `config/yes_steve_model/active.txt`。填入一行 `@example` 可启用内置的 [CC0 Steve 示例](../src/main/resources/assets/ysm/builtin/misc/2_steve/ysm.json)。
-2. 试自己的模型时，将包含 `ysm.json` 的文件夹放到 `config/yes_steve_model/custom/`。例如文件位于 `custom/alex/ysm.json` 时，文本只填 `alex`。保留清单引用的相对路径。
-3. 进世界后输入 `/ysm_skin alex` 即可试穿该文件夹的模型。输入 `/ysm_skin @example` 切到内置示例，单独输入 `/ysm_skin` 恢复原版。用 F5 查看不同视角。这些命令只影响本机玩家，未向服务器发送皮肤。
-4. 用 F3 + T 重读当前选择。命令成功后会在这次连接中覆盖 `active.txt`，不会写回文件。断线重新进入后按文件选择，没有文件或内容留空时使用原版。
+1. 把带 `ysm.json` 的明文模型目录放到 `config/yes_steve_model/custom/`，保留清单引用的相对路径。首次启动不需要创建配置，附带 [CC0 Steve 示例](../src/main/resources/assets/ysm/builtin/misc/2_steve/ysm.json)。新增或修改模型后用 F3 + T 重新扫描。
+2. 进世界输入 `/ysm_skins`，或在按键设置中绑定“打开 YSM 角色衣橱”。本地列表支持搜索、滚轮和翻页。选择目录后用左右箭头切换清单里的纹理，拖动旋转预览，点击“应用并记住”才替换角色。选“原版皮肤”后点“恢复原版”可以清除选择。
+3. 本地偏好保存在 UTF-8 的 `config/yes_steve_model/active.txt`。第一行是文件夹名或 `@example`，第二行可用 `texture=2` 指定从 1 开始的纹理编号。空文件或无文件表示原版。启动时索引各文件夹的默认材质，另为当前选中的非默认纹理保留一个编译条目。首次选中这种纹理后，下次启动会增编该项，偏好与源文件未变时可直接命中。恢复原版后会清理多余的纹理条目。
+4. 快捷命令 `/ysm_skin alex`、`/ysm_skin @example` 和 `/ysm_skin` 只修改本次连接的本地选择。会话外观生效时，快捷命令打开衣橱。用 F5 检查人物。客户端不会把本地角色文件上传给服务器。
 
 ### 本地编译与服务器输入
 
@@ -23,16 +23,18 @@
 
 ### 会话外观与选择器
 
-有本地或会话模型时输入 `/ysm_skins`，可在 **Local** 与 **Session** 间切换。没有本地模型时 Local 恢复原版。没有可用会话内容时右侧选项禁用。按钮只更改本地显示，不写入选择文件。关闭页面会释放卡片姿态与离屏目标。入场、悬停、退出悬停和焦点过渡由每张卡片的独立时钟控制。目前使用内置演示动作，未加载上游 Molang 或模型自带的完整 preview 动画图。
+从原版也能打开衣橱。左卡展示本地候选，右卡展示已下发的会话外观。切到“服务器”只查询获准的名字，选择并点“使用该外观”后由服务端复核和下发。切回本地需要清除自选，服主直接指定的外观不能在衣橱中覆盖。选择由服务端玩家数据记忆，客户端不保存目录、标签或模型。详情见[授权与服主管理](https://github.com/dalizi2333/Flywheel-AIC/blob/26.1.2/gpu-item-vertices/docs/appearance-selection.md)。
+
+每张预览卡使用独立姿态和时钟驱动入场、悬停、焦点和退出悬停。关闭页面释放临时 GPU 资源。预览使用内置动作和可用的 FWY2 轨道，尚未执行上游完整的 Molang 预览图。
 
 本机玩家的两个实验通道共用 `ysm:avatar` 适配器、`ysm:active` 目标和递增的连接内版本号。协议尚未冻结。
 
 - **完整模型**通过 `SkinAvatarUpdate` 接收 FWY1 或 FWY2，包含受限的身体与手臂方块几何、骨架、缩放和基础色贴图，不要求本地模板。Flywheel 验证字节后，YSM 在后台展开模型并烘焙几何，帧首一次安装网格和贴图。协议不接受文件路径、脚本、原始物理文件或旧版 YSM 容器。TaCZ 使用的 FWS1 刚性部件包不适用于这个入口。
 - **FWY2** 需配套的 Flywheel-AIC，支持成对的法线及高光图、每类最多 32 条的身体骨骼弹簧和正弦动作。按身体骨名一次绑定。游戏内按行走、蹲伏或待机选择轨道，选择器以卡片自己的时间驱动 PREVIEW，ALWAYS 两处生效。旧服务器可继续发送 FWY1。共享数据库须先升级所有读服再发布 FWY2。
-- **材质**在身体、手臂和选择器使用相同的线性附图。法线 RG、AO B、高光 R 的平滑度、G 的 F0 或金属编码及 A 自发光进入双光源 GGX 近似。金色使用编码 231，其他金属以底色近似。未处理视差置换。当前模组的普通本地目录仍使用基础色。
+- **材质**在身体、手臂和选择器使用相同的线性附图。法线 RG、AO B、高光 R 的平滑度、G 的 F0 或金属编码及 A 自发光进入双光源 GGX 近似。金色使用编码 231，其他金属以底色近似。未处理视差置换。本地目录也支持所选纹理条目的成对 LabPBR 附图。
 - **RGB 外观**通过 `SkinUpdate` 接收与当前本地模板同尺寸的贴图，图标参数留空，单边最多 256 像素。复用本地网格及本地透明覆盖。换到其他本地模型时释放覆盖，重载同一模型会重新核对尺寸并恢复选择。
 
-有效的新版本自动选中 Session。完整模型驻留内存期间，本地选择和 F3 + T 重载只更新本地备选模型。被替换或撤销的会话模型立即退出绘制，在途结果完成后直接回收。安装失败会告知 Flywheel，交由服务端重新核对授权。撤销恢复当前本地模型或原版，断线释放本次连接的资源。模组不把远端模型、贴图或预览写入文件。此机制不防止运行中的客户端自行复制内容。
+有效的新版本自动选中 Session。完整模型驻留内存期间，F3 + T 重载只更新本地备选模型。被替换或撤销的会话模型立即退出绘制，在途结果完成后直接回收。安装失败会告知 Flywheel，交由服务端重新核对授权。撤销恢复当前本地模型或原版，断线释放本次连接的资源。模组不把远端模型、贴图或预览写入文件。此机制不防止运行中的客户端自行复制内容。
 
 联机验收时，可让两名玩家在相同绑定、不同授权下登录。获权端安装成功后 `PlayerModels.sessionModelActive()` 为真，`currentSkin()` 在会话模型可见时返回 `@session`。切到第三人称并在 `RenderFrameEvent.Post` 读取 `sessionBodyDrawn()` 可检查本帧是否成功提交身体。未获权端及撤销后的 `sessionRevision()` 应为零。仅由客户端状态无法证明服务端从未向未获权连接发包，还须核对发送与解码计数。
 
@@ -56,7 +58,7 @@
 
 在已有 `marigold_chain` 开发样例的独立配置中，使用 `runProbe -PprobeSkin=marigold_chain -PprobeSession=true -PprobePose=compute`。内置服务器对测试资源做配色替换并下发，随后发送过期撤销。探针核对双卡片复用、重载和手臂绘制，成功标志为 `YSM_SESSION_PREVIEW_PASS` 和 `YSM_GPU_PROBE_PASS`。该测试夹具不随 JAR 分发。
 
-模组代码可在客户端主线程使用 `PlayerModels.requestSkin(name)` 请求替换本地模型，传空串让 Local 恢复原版。可用 `skinStatus()` 查询最近的本地请求，用 `currentSkin()` 查询当前显示的名字。本地与会话各有独立的后台队列，每个队列一次准备一套几何与贴图，排队请求只保留最后一个。渲染线程在帧开始时一起提交全身、左右臂和纹理。准备本地模型期间和本地加载失败时仍保留上一次成功安装的本地模型。此路径会重新烘焙几何，透明像素覆盖范围变化时也能重建可见面。
+模组代码可在客户端主线程使用 `PlayerModels.requestSkin(name)` 请求替换本地模型，传空串让本地角色恢复原版。会话外观生效时此入口忽略本地请求。可用 `skinStatus()` 查询最近的本地请求，用 `currentSkin()` 查询当前显示的名字。本地与会话各有独立的后台队列，每个队列一次准备一套几何与贴图，排队请求只保留最后一个。渲染线程在帧开始时一起提交全身、左右臂和纹理。准备本地模型期间和本地加载失败时仍保留上一次成功安装的本地模型。此路径会重新烘焙几何，透明像素覆盖范围变化时也能重建可见面。
 
 读取清单中的 `files.player.model.main`、可选的 `files.player.model.arm`、`files.player.texture[0]` 的路径或 `uv`，以及 `properties` 下的宽高缩放。支持首个 Bedrock 几何的立方体、盒式和逐面 UV。主模型和每条独立手臂分别使用 16 位骨骼索引，SSBO 模式最多各 65,536 根，UBO 模式最多各 128 根。单份 JSON 上限 8 MiB，PNG 上限 32 MiB、每边最多 4096 像素。修好文件后可重新发出换肤命令。
 

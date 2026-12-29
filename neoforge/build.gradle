@@ -53,6 +53,8 @@ neoForge {
             client()
             gameDirectory = file('run/probe')
             systemProperty 'ysm.gpu.probe', 'true'
+            systemProperty 'ysm.gpu.wardrobe', providers.gradleProperty('probeWardrobe').getOrElse('')
+            systemProperty 'ysm.gpu.resume', providers.gradleProperty('probeResume').getOrElse('false')
             systemProperty 'ysm.gpu.requirePbr', providers.gradleProperty('probePbr').getOrElse('false')
             systemProperty 'ysm.gpu.palette', providers.gradleProperty('probePalette').getOrElse('ssbo')
             systemProperty 'ysm.gpu.timing', providers.gradleProperty('probeTiming').getOrElse('false')

@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.function.IntBinaryOperator;
 
@@ -155,18 +154,7 @@ final class ModelPack implements AutoCloseable {
         }
     }
 
-    /** A null override selects active.txt. A null result explicitly selects the vanilla skin. */
-    static String selection(Path local, String name) throws IOException {
-        if (name == null) {
-            Path selection = local.resolve("active.txt");
-            if (Files.notExists(selection)) return null;
-            name = new String(PlayerAsset.readLocal(local, "active.txt", 1024), StandardCharsets.UTF_8).strip();
-        }
-        if (name.isEmpty()) return null;
-        return name;
-    }
-
-    static Prepared bakeLocal(Path local, String name) throws IOException {
+    static Path folder(Path local, String name) throws IOException {
         Path custom = local.resolve("custom");
         Path root = null;
         if (!name.equals("@example")) {
@@ -178,7 +166,12 @@ final class ModelPack implements AutoCloseable {
             if (!root.startsWith(base) || root.equals(base))
                 throw new IOException("Model folder escapes the local catalog");
         }
-        var surface = PlayerAsset.loadSurface(root, ModelPack.class);
+        return root;
+    }
+
+    static Prepared bakeLocal(Path local, LocalSelection selection) throws IOException {
+        String name = selection.folder();
+        var surface = PlayerAsset.loadSurface(folder(local, name), ModelPack.class, selection.texture());
         var asset = surface.asset();
         String arms = asset.arms() == null ? null : new String(asset.arms(), StandardCharsets.UTF_8);
         var image = NativeImage.read(asset.png());

@@ -1,0 +1,23 @@
+{
+  "ysm_aic.selector.title": "YSM   /   角色衣橱",
+  "ysm_aic.selector.local": "本地",
+  "ysm_aic.selector.server": "服务器",
+  "ysm_aic.selector.search": "查找外观",
+  "ysm_aic.selector.apply": "应用并记住",
+  "ysm_aic.selector.wear": "使用该外观",
+  "ysm_aic.selector.vanilla": "原版皮肤",
+  "ysm_aic.selector.restore": "恢复原版",
+  "ysm_aic.selector.example": "史蒂夫",
+  "ysm_aic.selector.session": "当前会话",
+  "ysm_aic.selector.forced": "服主指定",
+  "ysm_aic.selector.refresh": "刷新",
+  "ysm_aic.selector.waiting": "查询中…",
+  "ysm_aic.selector.loading": "载入中…",
+  "ysm_aic.selector.stale": "列表已变更",
+  "ysm_aic.selector.offline": "服务不可用",
+  "ysm_aic.selector.empty": "暂无外观",
+  "ysm_aic.selector.failed": "载入失败",
+  "ysm_aic.selector.write_failed": "已应用到本次会话，本地选择保存失败。",
+  "ysm_aic.selector.session_hint": "授权后显示",
+  "key.ysm_aic.wardrobe": "打开 YSM 角色衣橱"
+}

@@ -88,6 +88,7 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
     private CameraType originalView;
     private boolean originalHudHidden;
     private boolean started;
+    private final ClientProbeWardrobe wardrobe = ClientProbeWardrobe.open();
     private final String switchTo = System.getProperty("ysm.gpu.probeSkin", "").strip();
     private int originalFov;
     private boolean rear;
@@ -228,6 +229,7 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
     // A left arm or body submission cannot satisfy the right-hand check.
     @Override
     public void drawn(HumanoidArm side, int boneCount, int solidCount, int translucentCount) {
+        if (wardrobe != null && side == null && boneCount > 0 && solidCount > 0) wardrobe.bodies++;
         if (!measuring || side != (arm ? HumanoidArm.RIGHT : null)) return;
         if (timing) {
             long end = System.nanoTime();
@@ -351,6 +353,10 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
             var settings = new LevelSettings(world, GameType.CREATIVE, difficulty, true, WorldDataConfiguration.DEFAULT);
             mc.createWorldOpenFlows().createFreshLevel(world, settings, new WorldOptions(811L, false, false),
                 WorldPresets::createFlatWorldDimensions, mc.screen);
+            return;
+        }
+        if (wardrobe != null && started) {
+            finished = wardrobe.tick(mc);
             return;
         }
         if (testSession && rear && !arm && saved != null && saved.isDone() && !sessionDone) {
@@ -503,6 +509,7 @@ public final class ClientProbe implements PlayerModels.DrawObserver {
     }
 
     private void end(RenderFrameEvent.Post event) {
+        if (wardrobe != null && !finished) wardrobe.frame(Minecraft.getInstance());
         if (testSession && sessionTicks > 40 && !sessionDone && sessionImage == null
                 && PlayerModels.sessionRevision() == 2) {
             var mc = Minecraft.getInstance();

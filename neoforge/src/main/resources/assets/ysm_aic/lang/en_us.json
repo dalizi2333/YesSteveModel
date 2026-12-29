@@ -1,0 +1,23 @@
+{
+  "ysm_aic.selector.title": "YSM   /   Wardrobe",
+  "ysm_aic.selector.local": "Local",
+  "ysm_aic.selector.server": "Server",
+  "ysm_aic.selector.search": "Find a model",
+  "ysm_aic.selector.apply": "Apply & save",
+  "ysm_aic.selector.wear": "Use on server",
+  "ysm_aic.selector.vanilla": "Default skin",
+  "ysm_aic.selector.restore": "Restore default",
+  "ysm_aic.selector.example": "Steve",
+  "ysm_aic.selector.session": "Live on server",
+  "ysm_aic.selector.forced": "Server assigned",
+  "ysm_aic.selector.refresh": "Refresh",
+  "ysm_aic.selector.waiting": "Checking…",
+  "ysm_aic.selector.loading": "Loading…",
+  "ysm_aic.selector.stale": "List changed",
+  "ysm_aic.selector.offline": "Unavailable",
+  "ysm_aic.selector.empty": "No appearance",
+  "ysm_aic.selector.failed": "Cannot load",
+  "ysm_aic.selector.write_failed": "Skin applied for this session. Could not save your local choice.",
+  "ysm_aic.selector.session_hint": "Server preview",
+  "key.ysm_aic.wardrobe": "Open YSM wardrobe"
+}

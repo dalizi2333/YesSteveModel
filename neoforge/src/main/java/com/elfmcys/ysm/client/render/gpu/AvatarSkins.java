@@ -116,6 +116,11 @@ final class AvatarSkins implements ClientSkins.RemoteAvatarReceiver {
     ModelPack visible() { return selected && avatar != null ? avatar : template; }
     ModelPack session() { return avatar != null ? avatar : installed != null ? template : null; }
 
+    net.minecraft.resources.Identifier textureName() {
+        if (selected && avatar == null && remote != 0) return textures.get(ACTIVE).base();
+        return visible().material.name;
+    }
+
     int texture(boolean session) {
         if (session && avatar != null) return avatar.texture;
         return session && remote != 0 ? remote : template.texture;

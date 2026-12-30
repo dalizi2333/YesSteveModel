@@ -20,6 +20,7 @@ final class ModelPack implements AutoCloseable {
     final RenderAssets<String, Body>.Asset shared;
     final YsmModel model;
     final StaticMesh mesh;
+    final AvatarMaterial material;
     final int texture;
     final int normalTexture;
     final int specularTexture;
@@ -34,15 +35,13 @@ final class ModelPack implements AutoCloseable {
     final Arm rightArm;
 
     /** Shared GL objects and immutable rig. No tracked player, solver or animation history. */
-    record Body(YsmModel model, StaticMesh mesh, int texture, int textureWidth, int textureHeight,
-                float width, float height, PoseRig rig, BonePalette mode, int normalTexture, int specularTexture,
+    record Body(YsmModel model, StaticMesh mesh, AvatarMaterial material, int textureWidth, int textureHeight,
+                float width, float height, PoseRig rig, BonePalette mode,
                 Arm leftArm, Arm rightArm, byte[] coverage, long poseBytes, boolean session) {
         void close() {
             if (rightArm != null) rightArm.mesh().close();
             if (leftArm != null) leftArm.mesh().close();
-            if (specularTexture != 0) glDeleteTextures(specularTexture);
-            if (normalTexture != 0) glDeleteTextures(normalTexture);
-            glDeleteTextures(texture);
+            material.close();
             mesh.close();
             model.close();
         }
@@ -58,7 +57,9 @@ final class ModelPack implements AutoCloseable {
         }
 
         private static long armBytes(YsmModel arm) {
-            return arm == null ? 0 : (long)(arm.solidCount() + arm.translucentCount()) * YsmModel.VERTEX_STRIDE;
+            // Reserve the immutable Iris hand palette as well as the vertices. It is allocated lazily.
+            return arm == null ? 0 : (long)(arm.solidCount() + arm.translucentCount()) * YsmModel.VERTEX_STRIDE
+                + (long)arm.boneCount() * YsmModel.BONE_STRIDE;
         }
 
         @Override
@@ -111,9 +112,10 @@ final class ModelPack implements AutoCloseable {
         var body = instance.gpu();
         model = body.model;
         mesh = body.mesh;
-        texture = body.texture;
-        normalTexture = body.normalTexture;
-        specularTexture = body.specularTexture;
+        material = body.material;
+        texture = material.base();
+        normalTexture = material.normal();
+        specularTexture = material.specular();
         textureWidth = body.textureWidth;
         textureHeight = body.textureHeight;
         width = body.width;
@@ -133,20 +135,16 @@ final class ModelPack implements AutoCloseable {
         if (geometry.right() != null) mode.requireCapacity(geometry.right().boneCount());
         var mesh = new StaticMesh(model.vertices(), model.solidCount(), model.translucentCount());
         Arm left = null, right = null;
-        int base = 0, normal = 0, specular = 0;
+        AvatarMaterial material = null;
         try {
             left = Arm.upload(geometry.left());
             right = Arm.upload(geometry.right());
-            base = upload(data.image);
-            normal = data.normal == null ? 0 : upload(data.normal);
-            specular = data.specular == null ? 0 : upload(data.specular);
-            return new Body(model, mesh, base, data.image.getWidth(), data.image.getHeight(),
-                geometry.width(), geometry.height(), geometry.rig(), mode, normal, specular, left, right,
+            material = new AvatarMaterial(data.image, data.normal, data.specular);
+            return new Body(model, mesh, material, data.image.getWidth(), data.image.getHeight(),
+                geometry.width(), geometry.height(), geometry.rig(), mode, left, right,
                 data.coverage, geometry.poseBytes(mode), data.session);
         } catch (RuntimeException | Error failure) {
-            if (specular != 0) glDeleteTextures(specular);
-            if (normal != 0) glDeleteTextures(normal);
-            if (base != 0) glDeleteTextures(base);
+            if (material != null) material.close();
             if (right != null) right.mesh().close();
             if (left != null) left.mesh().close();
             mesh.close();

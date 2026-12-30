@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.renderer.Projection;
+import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
 import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -109,6 +110,7 @@ public final class PlayerModels {
     private SkinStatus status = SkinStatus.READY;
     private boolean collecting, worldSubmission;
     private final LocalActors actors = new LocalActors();
+    private final PackBodies packBodies = new PackBodies();
     private final Body local = new Body();
     private final ArrayList<Body> pending = new ArrayList<>();
     private Body lastBody;
@@ -205,12 +207,12 @@ public final class PlayerModels {
         return entry == null ? null : entry.model;
     }
 
-    /** Successful submission of this exact tracked player in the current frame. */
     /** Client-thread result for an actor after the world submission stage of this frame. */
     public static boolean localActorDrawn(UUID id) {
         return active != null && active.actors.drawn(id, active.frame);
     }
 
+    /** Successful submission of this exact tracked player in the current frame. */
     public static boolean remoteBodyDrawn(UUID player) {
         var entry = active.variants.others.visible(player);
         return entry != null && entry.lastDraw == active.frame;
@@ -241,16 +243,25 @@ public final class PlayerModels {
     public static boolean submitLocalActor(int id, UUID identity, String folder, int texture,
                                             LivingEntityRenderState state, Matrix4fc hostPose,
                                             boolean seated, Vector3fc leftArm, Vector3fc rightArm, int light, int overlay) {
+        return submitLocalActor(id, identity, folder, texture, state, hostPose, seated, leftArm, rightArm, light, overlay, null);
+    }
+
+    public static boolean submitLocalActor(int id, UUID identity, String folder, int texture,
+                                            LivingEntityRenderState state, Matrix4fc hostPose,
+                                            boolean seated, Vector3fc leftArm, Vector3fc rightArm, int light, int overlay,
+                                            SubmitNodeCollector collector) {
         var self = active;
-        if (self == null || !self.worldSubmission || state.isInvisible || state.outlineColor != 0
-            || self.afterComposite && ShadersModHelper.isRenderingShadowPass()) return false;
+        boolean shadow = ShadersModHelper.isRenderingShadowPass();
+        if (self == null || !shadow && !self.worldSubmission || state.isInvisible || state.outlineColor != 0
+            || shadow && collector == null) return false;
         var level = Minecraft.getInstance().level;
         if (level == null || !(level.getEntity(id) instanceof LivingEntity entity) || entity instanceof Player
             || !entity.getUUID().equals(identity)) return false;
         var entry = self.actors.request(self.localAvatars, id, identity, folder, texture, self.frame);
         if (entry == null) return false;
-        if (entry.pass == self.pass) return true;
-        entry.pass = self.pass;
+        long pass = shadow ? ~self.frame : self.pass;
+        if (entry.pass == pass) return true;
+        entry.pass = pass;
         var model = entry.model;
         entry.pose.set(hostPose).translate(0, 1.501f, 0).scale(-model.width, -model.height, model.width);
         entry.pose.normal(entry.normal);
@@ -283,7 +294,10 @@ public final class PlayerModels {
                 return false;
             }
         }
-        self.pending.add(entry);
+        if (!self.enqueue(entry, model, model.material.name, collector, shadow)) {
+            entry.pass = 0;
+            return false;
+        }
         return true;
     }
 
@@ -293,7 +307,9 @@ public final class PlayerModels {
      */
     public static boolean copyLocalActorHand(UUID id, boolean left, Matrix4f target) {
         var self = active;
-        return self != null && self.worldSubmission && self.actors.hand(id, left, self.frame, self.pass, target);
+        boolean shadow = ShadersModHelper.isRenderingShadowPass();
+        return self != null && (shadow || self.worldSubmission)
+            && self.actors.hand(id, left, self.frame, shadow ? ~self.frame : self.pass, target);
     }
 
     public static void openSelector() {
@@ -396,6 +412,7 @@ public final class PlayerModels {
     }
 
     private void reload() {
+        packBodies.close();
         actors.clear();
         if (Minecraft.getInstance().level != null)
             select(status == SkinStatus.LOADING ? requested : sessionOverride,
@@ -410,6 +427,7 @@ public final class PlayerModels {
         sessionBodyDrawn = false;
         openRequested = false;
         actors.clear();
+        packBodies.close();
         variants.disconnect();
         if (pack != null) pack.close();
         selected.invalidate(false);
@@ -447,6 +465,7 @@ public final class PlayerModels {
         if (mc.getOverlay() == null) variants.upload(this);
         if (pack == null && !variants.hasModel() && !variants.others.hasModel() && !actors.loaded() && pipeline != null
                 && !(mc.screen instanceof SkinSelector)) {
+            packBodies.close();
             pipeline.close();
             pipeline = null;
         }
@@ -522,6 +541,7 @@ public final class PlayerModels {
         status = SkinStatus.READY;
         if (previous != null && previous != replacement) previous.close();
         if (pack != null) {
+            pack.driver.logInstallation();
             LOG.info("YSM loaded {}: {} bones, {} solid and {} alpha vertices, {} static bytes",
                 name, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount, pack.mesh.bytes());
         }
@@ -534,6 +554,7 @@ public final class PlayerModels {
         lastBody = null;
         pass++;
         afterComposite = ShadersModHelper.isShaderPackInUse();
+        if (!afterComposite) packBodies.close();
         if (afterComposite && (!ShadersModHelper.IS_IRIS_LOADED || ShadersModHelper.isRenderingShadowPass())
             || RenderSystem.outputColorTextureOverride != null
             || RenderSystem.outputDepthTextureOverride != null) return;
@@ -545,9 +566,12 @@ public final class PlayerModels {
         collecting = levelActive || variants.others.hasModel();
     }
 
-    public static boolean prepareBody(AvatarRenderState avatar, Matrix4f hostPose, int light, int overlay, int tint) {
+    public static boolean prepareBody(AvatarRenderState avatar, Matrix4f hostPose, int light, int overlay, int tint,
+                                      SubmitNodeCollector collector) {
         var self = active;
-        if (self == null || !self.collecting || self.afterComposite && ShadersModHelper.isRenderingShadowPass()) return false;
+        boolean shadow = ShadersModHelper.isRenderingShadowPass();
+        if (self == null || !shadow && !self.collecting) return false;
+        if (shadow) self.variants.others.beforeBodies();
         var mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || avatar.isInvisible || avatar.isSpectator
             || avatar.outlineColor != 0 || (!avatar.hasPose(Pose.STANDING) && !avatar.hasPose(Pose.CROUCHING))
@@ -564,11 +588,14 @@ public final class PlayerModels {
             body = entry;
             pack = entry.model;
         }
-        if (pack == null || body.pass == self.pass) return false;
+        long pass = shadow ? ~self.frame : self.pass;
+        if (pack == null) return false;
+        // A duplicate offer in the same pass must not reintroduce the vanilla body.
+        if (body.pass == pass) return true;
         var mode = PalPass.mode(avatar);
         if (mode == PalPass.Mode.FIRST_PERSON) return false;
         body.animated = mode == PalPass.Mode.ANIMATED;
-        body.pass = self.pass;
+        body.pass = pass;
         body.id = avatar.id;
         // Undo the host's model-space offset and axis inversion. Keep world position, rotation and player scale.
         body.pose.set(hostPose).translate(0, 1.501f, 0).scale(-pack.width, -pack.height, pack.width);
@@ -588,9 +615,43 @@ public final class PlayerModels {
         body.light = light;
         body.overlay = overlay;
         body.tint = tint;
-        self.pending.add(body);
+        var material = body == self.local ? self.variants.textureName() : pack.material.name;
+        if (!self.enqueue(body, pack, material, collector, shadow)) {
+            body.pass = 0;
+            return false;
+        }
         self.lastBody = body;
         return true;
+    }
+
+    private boolean enqueue(Body body, ModelPack model, Identifier material, SubmitNodeCollector collector, boolean shadow) {
+        if (shadow || afterComposite) {
+            if (packBodies.submit(this, body, model, material, collector, shadow)) return true;
+            if (shadow) return false;
+            ++packBodies.fallback;
+        }
+        pending.add(body);
+        return true;
+    }
+
+    boolean current(Body body, ModelPack model) {
+        if (body instanceof LocalActors.Entry actor) return actors.owns(actor) && actor.model == model;
+        if (body instanceof RemoteAvatars.Entry remote) return variants.others.resolve(remote.player) == remote && remote.model == model;
+        return body == local && variants.visible() == model;
+    }
+
+    void drew(Body body) {
+        if (body instanceof LocalActors.Entry actor) actor.lastDraw = frame;
+        else if (body instanceof RemoteAvatars.Entry remote) remote.lastDraw = frame;
+        else sessionBodyDrawn = variants.selected && variants.hasModel();
+    }
+
+    public record PackStats(long world, long shadows, long transparent, long solved, long fallback, long hands) {}
+
+    public static PackStats packStats() {
+        var stats = active == null ? null : active.packBodies;
+        return stats == null ? new PackStats(0, 0, 0, 0, 0, 0)
+            : new PackStats(stats.world, stats.shadows, stats.transparent, stats.solved, stats.fallback, stats.hands);
     }
 
     /** Copy the host's final pose before equipment layers consume them. Never retain the shared model. */
@@ -656,42 +717,59 @@ public final class PlayerModels {
             pack.normalTexture, pack.specularTexture);
         var probe = drawingExternalBody ? null : observer;
         if (probe != null && probe.drawProbeBody(this, pipeline.mode, inputs, pack.width, pack.height)) return false;
-        var driver = pack.driver;
-        var left = body.armPoseReady ? body.leftArm : null;
-        var right = body.armPoseReady ? body.rightArm : null;
         boolean timed = probe != null && probe.startTiming(null);
-        if (!driver.solved(frame)) {
-            var pose = body.armPoseReady && body.animated ? body.humanoid : null;
-            if (!(body instanceof LocalActors.Entry)) {
-                if (pose != null) pack.model.humanoid(driver.host, pose);
-                else pack.model.locals(driver.host, body.headYaw, body.headPitch, body.walkPhase, body.walkSpeed, body.crouching, left, right);
-                pack.model.applyMotions(driver.host, body.tick, body.walkSpeed, body.crouching, false);
-            }
-            driver.solve(frame, body.tick, body.posX, body.posY, body.posZ, body.bodyYaw, body.scale * pack.width, body.scale * pack.height,
-                drawingExternalBody ? null : poseSource, !drawingExternalBody && physicalQueries, pack.palette, timed ? null : probe, pose);
-        }
-        if (!submit(pack.mesh, pack.palette, inputs, driver.palette())) return false;
+        solve(body, pack, timed);
+        if (!submit(pack.mesh, pack.palette, inputs, pack.driver.palette())) return false;
         if (probe != null) probe.drawn(null, pack.model.boneCount(), pack.mesh.solidCount, pack.mesh.translucentCount);
         return true;
     }
 
+    boolean solve(Body body, ModelPack pack, boolean timed) {
+        var driver = pack.driver;
+        var left = body.armPoseReady ? body.leftArm : null;
+        var right = body.armPoseReady ? body.rightArm : null;
+        if (driver.solved(frame)) return false;
+        boolean localBody = body == local;
+        var pose = body.armPoseReady && body.animated ? body.humanoid : null;
+        if (!(body instanceof LocalActors.Entry)) {
+            if (pose != null) pack.model.humanoid(driver.host, pose);
+            else pack.model.locals(driver.host, body.headYaw, body.headPitch, body.walkPhase, body.walkSpeed, body.crouching, left, right);
+            pack.model.applyMotions(driver.host, body.tick, body.walkSpeed, body.crouching, false);
+        }
+        driver.solve(frame, body.tick, body.posX, body.posY, body.posZ, body.bodyYaw, body.scale * pack.width, body.scale * pack.height,
+            localBody ? poseSource : null, localBody && physicalQueries, pack.palette, localBody && !timed ? observer : null, pose);
+        return true;
+    }
+
+    boolean currentArm(ModelPack model, Identifier material) {
+        return variants.visible() == model && variants.textureName().equals(material);
+    }
+
     private void arm(RenderArmEvent event) {
         var mc = Minecraft.getInstance();
-        if (!levelActive || afterComposite || event.getPlayer() != mc.player) return;
+        if (!levelActive || event.getPlayer() != mc.player) return;
         var scope = ArmSubmission.matching(event.getPoseStack(), event.getArm());
         if (scope != null && !scope.enabled()) return;
-        var hand = HandTarget.capture(mc.getMainRenderTarget());
-        if (hand == null) return;
         var pack = variants.visible();
+        if (pack == null) return;
         boolean left = event.getArm() == HumanoidArm.LEFT;
         var part = left ? pack.leftArm : pack.rightArm;
         if (part == null) return;
 
-        if (observer != null) observer.startTiming(event.getArm());
         // Keep the host's equip/swing transform and YSM's authored arm spacing. Only replace this one arm.
         var transform = new Matrix4f(event.getPoseStack().last().pose())
             .translate(left ? 0.25f : -0.25f, 1.8f, 0).scale(-1, -1, 1)
             .translate(part.pivotX(), part.pivotY(), part.pivotZ());
+        if (afterComposite) {
+            if (packBodies.arm(this, pack, part, variants.textureName(), event.getSubmitNodeCollector(), transform, event.getPackedLight())) {
+                if (scope != null) scope.acknowledge();
+                event.setCanceled(true);
+            }
+            return;
+        }
+        var hand = HandTarget.capture(mc.getMainRenderTarget());
+        if (hand == null) return;
+        if (observer != null) observer.startTiming(event.getArm());
         var target = mc.getMainRenderTarget();
         var renderer = mc.gameRenderer;
         var inputs = new DrawInputs(new Matrix4f(RenderSystem.getModelViewMatrix()), HAND_PROJECTION, transform,

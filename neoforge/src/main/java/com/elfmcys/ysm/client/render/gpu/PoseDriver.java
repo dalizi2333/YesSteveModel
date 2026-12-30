@@ -62,6 +62,11 @@ final class PoseDriver implements AutoCloseable {
             if (solver == null) LOG.warn("Local visual constraints need GPU compute. Showing animation only");
             else LOG.info("Local visual constraint approximation enabled. Dynamic attachment queries unavailable");
         }
+    }
+
+    // A new actor pose can be created for every entity, preview or return from an override.
+    // Report the local player's choice at installation, never on that render-time path.
+    void logInstallation() {
         if (!session) LOG.info("YSM pose backend={} stride={} bones={} activeSprings={} palette={}", solver == null ? "cpu" : "compute",
             scaled ? BoneAttributes.STRIDE : PoseRig.STRIDE, attributes.count(), rig.springs(), mode == BonePalette.SSBO ? "ssbo" : "ubo");
     }

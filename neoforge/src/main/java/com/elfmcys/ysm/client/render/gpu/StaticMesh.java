@@ -12,8 +12,30 @@ import static org.lwjgl.opengl.GL33C.*;
 final class StaticMesh implements AutoCloseable {
     private final GlBuffer vertices;
     private final int vao;
+    private GlBuffer armBones;
     final int solidCount;
     final int translucentCount;
+
+    int sourceBuffer() { return vertices.handle(); }
+
+    /** Authored arm transforms are immutable. Upload once if an Iris hand pass actually needs them. */
+    int armBuffer(ByteBuffer data) {
+        if (armBones == null) {
+            int oldCopy = glGetInteger(GL_COPY_WRITE_BUFFER);
+            var buffer = new GlBuffer(GlBufferUsage.STATIC_DRAW);
+            try {
+                buffer.upload(MemoryUtil.memAddress(data), data.remaining());
+                armBones = buffer;
+            } catch (RuntimeException | Error failure) {
+                buffer.delete();
+                throw failure;
+            } finally {
+                if (glGetInteger(GL_COPY_WRITE_BUFFER) != oldCopy)
+                    GlStateManager._glBindBuffer(GL_COPY_WRITE_BUFFER, oldCopy);
+            }
+        }
+        return armBones.handle();
+    }
 
     StaticMesh(ByteBuffer data, int solidCount, int translucentCount) {
         this.solidCount = solidCount;
@@ -62,6 +84,7 @@ final class StaticMesh implements AutoCloseable {
 
     @Override
     public void close() {
+        if (armBones != null) armBones.delete();
         glDeleteVertexArrays(vao);
         vertices.delete();
     }

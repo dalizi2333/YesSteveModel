@@ -41,6 +41,6 @@ abstract class BodySubmissionMixin {
         RenderType type, int light, int overlay, int color, TextureAtlasSprite sprite, int outline,
         ModelFeatureRenderer.CrumblingOverlay crumbling) {
         return !(state instanceof AvatarRenderState avatar)
-            || !PlayerModels.prepareBody(avatar, pose.last().pose(), light, overlay, color);
+            || !PlayerModels.prepareBody(avatar, pose.last().pose(), light, overlay, color, collector);
     }
 }

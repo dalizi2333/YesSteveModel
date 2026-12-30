@@ -15,6 +15,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -32,6 +33,9 @@ import static org.lwjgl.opengl.GL33C.*;
 /** Local browsing never installs a model. Each visible preview owns an independent clock, pose and target. */
 final class SkinSelector extends Screen {
     private final PlayerModels owner;
+    private final LocalSelection initial;
+    private final BiConsumer<String, Integer> actor;
+    private final int count;
     private final ClientAppearance dialog;
     private final Button[] choices = new Button[2];
     private final Card[] cards = new Card[2];
@@ -56,10 +60,16 @@ final class SkinSelector extends Screen {
     }
 
     SkinSelector(PlayerModels owner) {
-        super(label("title"));
+        this(owner, label("title"), owner.installed, null);
+    }
+
+    SkinSelector(PlayerModels owner, Component title, LocalSelection initial, BiConsumer<String, Integer> actor) {
+        super(title);
         this.owner = owner;
-        choice = owner.installed;
-        dialog = ClientAppearance.open(AvatarSkins.ADAPTER, AvatarSkins.ACTIVE, AvatarSkins.ACTIVE, AppearanceMenu.SELF);
+        this.actor = actor;
+        this.count = actor == null ? 2 : 1;
+        choice = this.initial = initial;
+        dialog = actor != null ? null : ClientAppearance.open(AvatarSkins.ADAPTER, AvatarSkins.ACTIVE, AvatarSkins.ACTIVE, AppearanceMenu.SELF);
     }
 
     private static Component label(String id) { return Component.translatable("ysm_aic.selector." + id); }
@@ -75,11 +85,11 @@ final class SkinSelector extends Screen {
         bottom = height - top;
         x = (width - span) / 2;
         listWidth = Math.clamp(span / 3, 102, 158);
-        w = (span - listWidth - 22) / 2;
+        w = actor == null ? (span - listWidth - 22) / 2 : span - listWidth - 13;
         cardY = top + 42;
         h = bottom - cardY - 48;
         int half = (listWidth - 3) / 2;
-        localTab = button(label("local"), x, top + 24, half, () -> tab(false));
+        localTab = button(label("local"), x, top + 24, actor == null ? half : listWidth, () -> tab(false));
         serverTab = button(label("server"), x + listWidth - half, top + 24, half, () -> tab(true));
         list = new AppearanceList(font, x, top + 48, listWidth, bottom - top - 48, label("search"),
             this::addRenderableWidget, this::pick);
@@ -88,6 +98,7 @@ final class SkinSelector extends Screen {
         choices[0] = button(label("apply"), left(0), bottom - 18, w, this::apply);
         choices[1] = button(label("wear"), left(1), bottom - 18, w, this::wear);
         choices[0].active = choices[1].active = false;
+        if (actor != null) choices[1].visible = serverTab.visible = false;
         button(Component.translatable("gui.done"), x + span - 60, top, 60, this::onClose);
         populate();
     }
@@ -114,7 +125,7 @@ final class SkinSelector extends Screen {
             list.entries(labels, currentIndex());
         }
         localTab.active = server;
-        serverTab.active = !server || menu != null && menu.status() != Status.READY;
+        serverTab.active = actor == null && (!server || menu != null && menu.status() != Status.READY);
     }
 
     private int currentIndex() {
@@ -131,7 +142,8 @@ final class SkinSelector extends Screen {
         var folders = owner.localAvatars.folders();
         if (index > folders.size()) return;
         LocalSelection picked = index == 0 ? LocalSelection.VANILLA : new LocalSelection(folders.get(index - 1), 0);
-        if (picked.folder().equals(owner.installed.folder())) picked = owner.installed;
+        var current = actor == null ? owner.installed : initial;
+        if (picked.folder().equals(current.folder())) picked = current;
         browse(picked);
     }
 
@@ -174,7 +186,13 @@ final class SkinSelector extends Screen {
     }
 
     private void apply() {
-        if (!choices[0].active || clearing || dialog.menu() != menu) return;
+        if (!choices[0].active || clearing) return;
+        if (actor != null) {
+            actor.accept(choice.folder(), choice.texture());
+            onClose();
+            return;
+        }
+        if (dialog.menu() != menu) return;
         if (menu != null && menu.status() == Status.READY) {
             clearing = true;
             dialog.choose(AppearanceMenu.CLEAR);
@@ -203,7 +221,7 @@ final class SkinSelector extends Screen {
     }
 
     private void controls() {
-        var latest = dialog.menu();
+        var latest = dialog == null ? null : dialog.menu();
         if (latest != menu) {
             menu = latest;
             if (latest != null) {
@@ -223,7 +241,7 @@ final class SkinSelector extends Screen {
         boolean ready = menu != null && menu.status() == Status.READY;
         boolean retry = offline || menu != null && menu.status() == Status.STALE;
         previous.active = next.active = textures.size() > 1 && !loading && !clearing;
-        choices[0].active = !loading && !failed && !clearing && (ready || offline && variants.revision() == 0)
+        choices[0].active = !loading && !failed && !clearing && (actor != null || ready || offline && variants.revision() == 0)
             && (choice.folder().isEmpty() || localModel() != null);
         choices[1].active = !clearing && (retry || ready && !menu.labels().isEmpty() && (!server || serverIndex != menu.selected()));
         choices[1].setMessage(label(locked ? "forced" : retry ? "refresh" : server ? "wear" : "server"));
@@ -231,9 +249,9 @@ final class SkinSelector extends Screen {
     }
 
     void prepare(ModelPack local, AvatarSkins skins) {
-        var session = skins.session();
+        var session = actor == null ? skins.session() : null;
         variants = skins;
-        if (revision != skins.revision() || sessionTemplate != session) {
+        if (actor == null && (revision != skins.revision() || sessionTemplate != session)) {
             boolean revoked = revision != 0 && skins.revision() == 0;
             releaseCard(1);
             sessionTemplate = session;
@@ -256,7 +274,7 @@ final class SkinSelector extends Screen {
         if (Minecraft.getInstance().screen != this) return;
         long now = System.nanoTime();
         try {
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < count; i++) {
                 var pack = i == 0 ? localModel() : session;
                 if (pack == null) continue;
                 if (cards[i] == null) cards[i] = new Card(pack);
@@ -280,7 +298,7 @@ final class SkinSelector extends Screen {
 
     private int cardAt(double mx, double my) {
         if (my >= cardY && my < cardY + h)
-            for (int i = 0; i < 2; i++) if (mx >= left(i) && mx < left(i) + w) return i;
+            for (int i = 0; i < count; i++) if (mx >= left(i) && mx < left(i) + w) return i;
         return -1;
     }
 
@@ -327,16 +345,16 @@ final class SkinSelector extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor gui, int mouseX, int mouseY, float partialTick) {
         gui.fillGradient(0, 0, width, height, 0xf0121924, 0xf0090e17);
-        int right = left(1) + w;
+        int right = left(count - 1) + w;
         gui.fill(x, top + 3, x + 3, top + 15, 0xffffb65e);
         gui.text(font, title, x + 9, top + 5, 0xffffd397, false);
         gui.fill(x, top + 20, right, top + 21, 0xff445269);
         list.draw(gui);
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < count; i++) {
             int pos = left(i);
             hover[i] = cardAt(mouseX, mouseY) == i || choices[i].isHovered();
             var card = cards[i];
-            boolean selected = variants != null && (i == 1 ? variants.selected :
+            boolean selected = actor != null ? choice.equals(initial) : variants != null && (i == 1 ? variants.selected :
                 !variants.selected && choice.equals(owner.installed));
             int accent = i == 0 ? 0xffffbb6d : 0xff86d6cf;
             int cx = pos + w / 2;
@@ -364,7 +382,7 @@ final class SkinSelector extends Screen {
     @Override public boolean isPauseScreen() { return false; }
 
     @Override public void removed() {
-        dialog.close();
+        if (dialog != null) dialog.close();
         menu = null;
         releaseLocal();
         releaseCard(1);

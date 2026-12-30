@@ -266,6 +266,18 @@ final class YsmModel implements AutoCloseable {
     }
 
     /** Preserves the arm's authored rest rotations. The host applies its current first-person hand transform. */
+    /** Adjust only the sitting root and legs, keeping head and upper-body motion. */
+    void seat(ByteBuffer out) {
+        for (var bone : bones) {
+            int base = bone.index * PoseRig.STRIDE;
+            if (bone.parent == null) out.putFloat(base + 20, out.getFloat(base + 20) - hipHeight * 0.78f);
+            if (bone.joint == Joint.RIGHT_LEG || bone.joint == Joint.LEFT_LEG) {
+                out.putFloat(base, bone.rotation.x + 1.4137f);
+                out.putFloat(base + 4, bone.rotation.y + (bone.joint == Joint.RIGHT_LEG ? -0.3142f : 0.3142f));
+            }
+        }
+    }
+
     void armPose(ByteBuffer dst) {
         writePose(dst, 0, 0, 0, 0, false, true, null, null, false);
     }

@@ -119,6 +119,26 @@ public final class PoseSnapshotTest {
     }
 
     @Test
+    void rigidAttachmentUsesTheSubmittedLocalsWithoutAdvancingTheSnapshot() {
+        try (var model = model()) {
+            var snapshot = new PoseSnapshot(model.rig(null));
+            var host = buffer(PoseRig.STRIDE);
+            model.locals(host, 0.36f, 0.25f, 0, 0, true, null, null);
+            var root = new Matrix4f().translation(0, 1.501f, 0).scale(-0.75f, -0.9f, 0.75f);
+            var grip = new Matrix4f(root);
+            assertFalse(snapshot.appendHostAnchor(host, -1, grip));
+            assertTrue(snapshot.appendHostAnchor(host, 2, grip));
+            assertFalse(snapshot.copy(2, new Matrix4f(), true));
+            snapshot.begin(host, false, false, 0, 0, 0, 0, false);
+            var pivot = new Matrix4f();
+            assertTrue(snapshot.copy(2, pivot, true));
+            assertTrue(grip.equals(root.mul(pivot), EPSILON));
+            host.putInt(PoseRig.STRIDE + 40, 0);
+            assertFalse(snapshot.appendHostAnchor(host, 2, grip));
+        }
+    }
+
+    @Test
     void hostPoseMatchesCompactAndExtendedSnapshotsIncludingGlow() {
         try (var model = model()) {
             var host = buffer(PoseRig.STRIDE);
@@ -194,6 +214,11 @@ public final class PoseSnapshotTest {
                 "stiffness":80,"drag":14,"gravity":2.5}]}
                 """).getAsJsonObject();
             var snapshot = new PoseSnapshot(model.rig(physics));
+            var host = buffer(PoseRig.STRIDE);
+            model.locals(host, 0, 0, 0, 0, false, null, null);
+            assertTrue(snapshot.appendHostAnchor(host, 0, new Matrix4f()));
+            assertFalse(snapshot.appendHostAnchor(host, 1, new Matrix4f()));
+            assertFalse(snapshot.appendHostAnchor(host, 2, new Matrix4f()));
             var attrs = defaults(model);
             attrs.values()[TIP + 11] = 6;
             var input = buffer(BoneAttributes.STRIDE);

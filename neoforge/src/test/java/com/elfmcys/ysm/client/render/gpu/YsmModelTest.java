@@ -166,6 +166,32 @@ public final class YsmModelTest {
         return "{\"minecraft:geometry\":[{\"bones\":[" + bones + "]}]}";
     }
 
+    @Test
+    void seatedActorDoesNotMoveAnotherPoseOrOverwriteHead() {
+        var geometry = """
+            {"minecraft:geometry":[{"description":{"texture_width":64,"texture_height":64},"bones":[
+              {"name":"Root","pivot":[0,0,0]},
+              {"name":"Head","parent":"Root","pivot":[0,24,0],
+               "cubes":[{"origin":[-4,24,-4],"size":[8,8,8],"uv":[0,0]}]},
+              {"name":"RightLeg","parent":"Root","pivot":[-2,12,0]},
+              {"name":"LeftLeg","parent":"Root","pivot":[2,12,0]}]}]}
+            """;
+        try (var model = YsmModel.read(new StringReader(geometry), 64, 64, (x, y) -> 255)) {
+            int stride = PoseRig.STRIDE;
+            var a = ByteBuffer.allocateDirect(4 * stride).order(ByteOrder.nativeOrder());
+            var b = ByteBuffer.allocateDirect(4 * stride).order(ByteOrder.nativeOrder());
+            model.locals(a, 0.3f, 0.4f, 0, 0, false, null, null);
+            model.locals(b, 0.3f, 0.4f, 0, 0, false, null, null);
+            model.seat(a);
+            check(a.getFloat(20) < -0.5f && b.getFloat(20) == 0, "Only the seated pelvis lowers");
+            check(a.getFloat(stride) == b.getFloat(stride) && a.getFloat(stride) != 0, "Head pose preserved");
+            check(a.getFloat(2 * stride) > 1.4f && a.getFloat(3 * stride) > 1.4f, "Both legs bend");
+            check(a.getFloat(2 * stride + 4) * a.getFloat(3 * stride + 4) < 0, "Legs splay");
+            model.locals(a, 0.3f, 0.4f, 0, 0, false, null, null);
+            check(a.equals(b), "Standing restores the base pose");
+        }
+    }
+
     private static void checkBoxAndPose() {
         var geometry = """
             {"minecraft:geometry":[{"description":{"texture_width":64,"texture_height":64},"bones":[

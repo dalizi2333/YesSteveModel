@@ -87,11 +87,7 @@ final class PoseSnapshot {
         if (!skip) {
             if (parent < 0) m.identity();
             else m.set(world[parent]);
-            float x = skeleton.getFloat(pivot), y = skeleton.getFloat(pivot + 4), z = skeleton.getFloat(pivot + 8);
-            m.translate(x + locals.getFloat(base + 16), y + locals.getFloat(base + 20), z + locals.getFloat(base + 24));
-            m.rotateZYX(locals.getFloat(base + 8), locals.getFloat(base + 4), locals.getFloat(base));
-            if (scaled) m.scale(locals.getFloat(base + 48), locals.getFloat(base + 52), locals.getFloat(base + 56));
-            m.translate(-x, -y, -z);
+            applyLocal(locals, base, pivot, scaled, m);
             if (springs != null && simulate && isSpring(i)) springs.apply(i, m);
             skip = !m.isFinite();
             if (!skip && scaled) {
@@ -105,6 +101,35 @@ final class PoseSnapshot {
             m.identity();
         }
         return !skip;
+    }
+
+    /**
+     * Append one non-physical attachment to the caller's model transform. The host locals
+     * are the same compact input that will reach solve(), not a second simulation. Never
+     * start a new snapshot here or disturb a CPU spring fallback from the previous frame.
+     */
+    boolean appendHostAnchor(ByteBuffer input, int slot, Matrix4f target) {
+        if (slot < 0 || slot >= world.length || physical[slot]) return false;
+        int count = 0;
+        for (int p = slot; p >= 0; p = parent(p)) {
+            if (input.getInt(p * PoseRig.STRIDE + 40) == 0) return false;
+            ancestors[count++] = p;
+        }
+        while (count != 0) {
+            int base = ancestors[--count] * PoseRig.STRIDE;
+            applyLocal(input, base, base, false, target);
+        }
+        int at = slot * PoseRig.STRIDE;
+        target.translate(skeleton.getFloat(at), skeleton.getFloat(at + 4), skeleton.getFloat(at + 8));
+        return target.isFinite();
+    }
+
+    private void applyLocal(ByteBuffer data, int base, int pivot, boolean hasScale, Matrix4f matrix) {
+        float x = skeleton.getFloat(pivot), y = skeleton.getFloat(pivot + 4), z = skeleton.getFloat(pivot + 8);
+        matrix.translate(x + data.getFloat(base + 16), y + data.getFloat(base + 20), z + data.getFloat(base + 24));
+        matrix.rotateZYX(data.getFloat(base + 8), data.getFloat(base + 4), data.getFloat(base));
+        if (hasScale) matrix.scale(data.getFloat(base + 48), data.getFloat(base + 52), data.getFloat(base + 56));
+        matrix.translate(-x, -y, -z);
     }
 
     boolean copy(int i, Matrix4f target, boolean atPivot) {
